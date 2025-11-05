@@ -266,6 +266,16 @@ struct TransactionDetailView: View {
     let onConfirm: () -> Void
     @State private var showComparison = false
     @State private var selectedOperation: FileOperation?
+    @State private var scrollProxy: ScrollViewProxy?
+
+    // 计算属性
+    private var allOperationsSelected: Bool {
+        selectedOperations.count == transaction.entries.count && !transaction.entries.isEmpty
+    }
+
+    private var someOperationsSelected: Bool {
+        !selectedOperations.isEmpty && selectedOperations.count < transaction.entries.count
+    }
     
     var body: some View {
         VStack(spacing: 0) {
@@ -281,6 +291,23 @@ struct TransactionDetailView: View {
                     ViewThatFits(in: .horizontal) {
                         // 优先尝试完整文字布局
                         HStack(spacing: 8) {
+                            // 全选按钮
+                            Button(action: {
+                                if allOperationsSelected {
+                                    selectedOperations.removeAll()
+                                } else {
+                                    selectedOperations = Set(transaction.entries.map { $0.id })
+                                }
+                            }) {
+                                Label(
+                                    allOperationsSelected ? "取消全选" : "全选",
+                                    systemImage: allOperationsSelected ? "checkmark.circle.fill" : "checkmark.circle"
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(transaction.entries.isEmpty)
+                            .fixedSize(horizontal: true, vertical: false)
+
                             if transaction.canRevert {
                                 Button(action: onRollback) {
                                     Label("回滚选中", systemImage: "arrow.uturn.backward")
@@ -310,6 +337,18 @@ struct TransactionDetailView: View {
 
                         // 如果空间不够，使用短文字布局
                         HStack(spacing: 6) {
+                            // 全选按钮（短版）
+                            Button(allOperationsSelected ? "全不选" : "全选") {
+                                if allOperationsSelected {
+                                    selectedOperations.removeAll()
+                                } else {
+                                    selectedOperations = Set(transaction.entries.map { $0.id })
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(transaction.entries.isEmpty)
+                            .lineLimit(1)
+
                             if transaction.canRevert {
                                 Button("回滚选中", action: onRollback)
                                     .buttonStyle(.bordered)
@@ -388,6 +427,24 @@ struct TransactionDetailView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
+
+                    // 滚动到顶部按钮
+                    if transaction.entries.count > 5 {
+                        Button(action: {
+                            if let firstOperationID = transaction.entries.first?.id {
+                                withAnimation(.easeOut(duration: 0.3)) {
+                                    scrollProxy?.scrollTo(firstOperationID, anchor: .top)
+                                }
+                            }
+                        }) {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 14))
+                                .foregroundColor(.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .help("滚动到顶部")
+                        .fixedSize()
+                    }
                 }
                 .padding(.vertical, 4)
                 .padding(.horizontal, 8)
@@ -399,28 +456,34 @@ struct TransactionDetailView: View {
             Divider()
 
             // 操作列表
-            ScrollView {
-                LazyVStack(spacing: 8) {
-                    ForEach(transaction.entries) { operation in
-                        OperationRowView(
-                            operation: operation,
-                            isSelected: selectedOperations.contains(operation.id),
-                            onToggleSelection: {
-                                if selectedOperations.contains(operation.id) {
-                                    selectedOperations.remove(operation.id)
-                                } else {
-                                    selectedOperations.insert(operation.id)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(transaction.entries) { operation in
+                            OperationRowView(
+                                operation: operation,
+                                isSelected: selectedOperations.contains(operation.id),
+                                onToggleSelection: {
+                                    if selectedOperations.contains(operation.id) {
+                                        selectedOperations.remove(operation.id)
+                                    } else {
+                                        selectedOperations.insert(operation.id)
+                                    }
+                                },
+                                onShowComparison: {
+                                    selectedOperation = operation
+                                    showComparison = true
                                 }
-                            },
-                            onShowComparison: {
-                                selectedOperation = operation
-                                showComparison = true
-                            }
-                        )
-                        .padding(.horizontal, 8)
+                            )
+                            .padding(.horizontal, 8)
+                            .id(operation.id) // 为每个操作添加唯一ID用于滚动
+                        }
                     }
+                    .padding(.vertical, 8)
                 }
-                .padding(.vertical, 8)
+                .onAppear {
+                    self.scrollProxy = proxy
+                }
             }
         }
         .sheet(isPresented: $showComparison) {
