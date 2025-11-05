@@ -10,9 +10,24 @@
 		18956E612EBAF8880046AB68 /* TinyAssets.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TinyAssets.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
+		18956F632EBB49EA0046AB68 /* Exceptions for "TinyAssets" folder in "Copy Bundle Resources" phase from "TinyAssets" target */ = {
+			isa = PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet;
+			buildPhase = 18956E5F2EBAF8880046AB68 /* Resources */;
+			membershipExceptions = (
+				Resources/Frameworks/libjpeg.8.dylib,
+				Resources/Frameworks/liblcms2.2.dylib,
+				Resources/Frameworks/libpng16.16.dylib,
+			);
+		};
+/* End PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		18956E632EBAF8880046AB68 /* TinyAssets */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				18956F632EBB49EA0046AB68 /* Exceptions for "TinyAssets" folder in "Copy Bundle Resources" phase from "TinyAssets" target */,
+			);
 			explicitFolders = (
 				plans,
 			);
@@ -263,6 +278,10 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/TinyAssets/Resources/Frameworks",
+				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = demo.TinyAssets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -288,6 +307,10 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/TinyAssets/Resources/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = demo.TinyAssets;

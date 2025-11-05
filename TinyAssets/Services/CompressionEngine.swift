@@ -175,65 +175,124 @@ actor CompressionEngine {
     
     /// 压缩 PNG 文件
     private func compressPNG(_ asset: AssetItem) async throws -> Int64 {
+        print("🖼️ [PNG] 开始压缩 PNG 文件: \(asset.fileName)")
+        print("   原始大小: \(AssetItem.formatBytes(asset.allocatedSize)) (\(asset.allocatedSize) bytes)")
+
         // 创建临时输出文件
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("png")
-        
-        // 使用 pngquant 压缩
-        let pngquant = PNGQuantWrapper()
-        _ = try await pngquant.compress(input: asset.url, output: tempURL)
-        
-        // 获取压缩后文件的实际大小
+
+        print("   临时输出文件: \(tempURL.path)")
+
+        // 使用 pngquant 压缩（带质量保护）
+        let pngquant = PNGQuantWrapper(
+            qualityRange: "65-85",     // 标准质量范围
+            skipIfLarger: true,        // 如果压缩后更大则跳过
+            minQuality: 85,            // 保守模式最低质量
+            maxCompressionRatio: 0.5   // 最多压缩到50%（防止过度压缩）
+        )
+        let pngquantResult = try await pngquant.compress(input: asset.url, output: tempURL)
+
+        print("   PNGQuant 返回大小: \(AssetItem.formatBytes(pngquantResult)) (\(pngquantResult) bytes)")
+
+        // 获取压缩后文件的实际大小（再次确认）
         let attributes = try FileManager.default.attributesOfItem(atPath: tempURL.path)
         let compressedSize = attributes[.size] as? Int64 ?? 0
-        
+
+        print("   文件系统报告大小: \(AssetItem.formatBytes(compressedSize)) (\(compressedSize) bytes)")
+
+        // 检查压缩效果
+        let compressionRatio = asset.allocatedSize > 0 ? Double(compressedSize) / Double(asset.allocatedSize) : 0
+        let savingsRatio = asset.allocatedSize > 0 ? Double(asset.allocatedSize - compressedSize) / Double(asset.allocatedSize) : 0
+
+        print("   压缩后占原始大小比例: \(String(format: "%.1f%%", compressionRatio * 100))")
+        print("   节省比例: \(String(format: "%.1f%%", savingsRatio * 100))")
+
+        // 警告过度压缩
+        if compressionRatio < 0.1 { // 压缩到小于10%
+            print("⚠️ [PNG] 警告：过度压缩！压缩率 \(String(format: "%.1f%%", compressionRatio * 100)) 过低")
+            print("   原始文件: \(asset.url.path)")
+            print("   临时文件: \(tempURL.path)")
+        }
+
         // 使用 TransactionManager 替换文件
         if let transactionManager = transactionManager {
-            _ = try await transactionManager.replaceFile(
+            let operation = try await transactionManager.replaceFile(
                 original: asset.url,
                 with: tempURL,
                 originalSize: asset.allocatedSize,
                 compressedSize: compressedSize
             )
+            print("✅ [PNG] 文件替换成功，备份位置: \(operation.backupPath.path)")
         } else {
             // 如果没有 TransactionManager，清理临时文件
             try? FileManager.default.removeItem(at: tempURL)
             throw CompressionError.compressionFailed("TransactionManager 未初始化")
         }
-        
+
+        print("✅ [PNG] PNG 压缩完成，最终大小: \(AssetItem.formatBytes(compressedSize))")
         return compressedSize
     }
     
     /// 压缩 JPEG 文件
     private func compressJPEG(_ asset: AssetItem) async throws -> Int64 {
+        print("🖼️ [JPEG] 开始压缩 JPEG 文件: \(asset.fileName)")
+        print("   原始大小: \(AssetItem.formatBytes(asset.allocatedSize)) (\(asset.allocatedSize) bytes)")
+
         // 创建临时输出文件
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("jpg")
-        
-        // 使用 mozjpeg 压缩
-        let mozjpeg = MozJPEGWrapper()
-        _ = try await mozjpeg.compress(input: asset.url, output: tempURL)
-        
-        // 获取压缩后文件的实际大小
+
+        print("   临时输出文件: \(tempURL.path)")
+
+        // 使用 mozjpeg 压缩（带质量保护）
+        let mozjpeg = MozJPEGWrapper(
+            quality: 80,                // 标准质量
+            progressive: true,          // 渐进式编码
+            maxCompressionRatio: 0.5    // 最多压缩到50%（防止过度压缩）
+        )
+        let mozjpegResult = try await mozjpeg.compress(input: asset.url, output: tempURL)
+
+        print("   MozJPEG 返回大小: \(AssetItem.formatBytes(mozjpegResult)) (\(mozjpegResult) bytes)")
+
+        // 获取压缩后文件的实际大小（再次确认）
         let attributes = try FileManager.default.attributesOfItem(atPath: tempURL.path)
         let compressedSize = attributes[.size] as? Int64 ?? 0
-        
+
+        print("   文件系统报告大小: \(AssetItem.formatBytes(compressedSize)) (\(compressedSize) bytes)")
+
+        // 检查压缩效果
+        let compressionRatio = asset.allocatedSize > 0 ? Double(compressedSize) / Double(asset.allocatedSize) : 0
+        let savingsRatio = asset.allocatedSize > 0 ? Double(asset.allocatedSize - compressedSize) / Double(asset.allocatedSize) : 0
+
+        print("   压缩后占原始大小比例: \(String(format: "%.1f%%", compressionRatio * 100))")
+        print("   节省比例: \(String(format: "%.1f%%", savingsRatio * 100))")
+
+        // 警告过度压缩
+        if compressionRatio < 0.1 { // 压缩到小于10%
+            print("⚠️ [JPEG] 警告：过度压缩！压缩率 \(String(format: "%.1f%%", compressionRatio * 100)) 过低")
+            print("   原始文件: \(asset.url.path)")
+            print("   临时文件: \(tempURL.path)")
+        }
+
         // 使用 TransactionManager 替换文件
         if let transactionManager = transactionManager {
-            _ = try await transactionManager.replaceFile(
+            let operation = try await transactionManager.replaceFile(
                 original: asset.url,
                 with: tempURL,
                 originalSize: asset.allocatedSize,
                 compressedSize: compressedSize
             )
+            print("✅ [JPEG] 文件替换成功，备份位置: \(operation.backupPath.path)")
         } else {
             // 如果没有 TransactionManager，清理临时文件
             try? FileManager.default.removeItem(at: tempURL)
             throw CompressionError.compressionFailed("TransactionManager 未初始化")
         }
-        
+
+        print("✅ [JPEG] JPEG 压缩完成，最终大小: \(AssetItem.formatBytes(compressedSize))")
         return compressedSize
     }
 }

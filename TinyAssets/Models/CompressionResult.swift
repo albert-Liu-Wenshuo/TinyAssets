@@ -71,8 +71,14 @@ struct CompressionResult {
         return originalSize - compressedSize
     }
     
-    /// 压缩率（百分比）
+    /// 压缩率（百分比）- 剩余大小占原始大小的百分比
     var compressionRatio: Double {
+        guard originalSize > 0, success else { return 0 }
+        return Double(compressedSize) / Double(originalSize) * 100.0
+    }
+
+    /// 节省率（百分比）- 节省了多少百分比的空间
+    var savingsRatio: Double {
         guard originalSize > 0, success else { return 0 }
         return Double(savedBytes) / Double(originalSize) * 100.0
     }

@@ -43,17 +43,21 @@ class CompressionViewModel: ObservableObject {
     
     /// 开始压缩选中的资产
     /// - Parameter assets: 资产列表
-    func startCompression(assets: [AssetItem]) async {
-        guard !isCompressing else { return }
+    func startCompression(assets: [AssetItem]) async throws {
+        guard !isCompressing else {
+            print("⚠️ 已有压缩任务在进行中")
+            throw CompressionError.compressionFailed("已有压缩任务在进行中")
+        }
+        
         guard let compressionEngine = compressionEngine else {
             print("❌ CompressionEngine 未初始化")
-            return
+            throw CompressionError.compressionFailed("压缩引擎未初始化")
         }
         
         let selectedAssets = assets.filter { $0.isSelected }
         guard !selectedAssets.isEmpty else {
             print("⚠️ 没有选中的资产")
-            return
+            throw CompressionError.compressionFailed("没有选中任何资产")
         }
         
         print("🚀 开始压缩 \(selectedAssets.count) 个资产")
@@ -63,11 +67,12 @@ class CompressionViewModel: ObservableObject {
         compressionProgress.totalAssets = selectedAssets.count
         compressionResults.removeAll()
         
+        defer { isCompressing = false }
+        
         // 开始新事务
         guard let transaction = await transactionManager?.beginTransaction() else {
             print("❌ 无法开始事务")
-            isCompressing = false
-            return
+            throw CompressionError.compressionFailed("无法创建事务")
         }
         
         print("✅ 事务已开始: \(transaction.transactionID)")
@@ -79,7 +84,26 @@ class CompressionViewModel: ObservableObject {
             }
             
             compressionResults = results
-            print("✅ 压缩完成：成功 \(results.successful.count) 个，失败 \(results.failed.count) 个")
+            
+            // 记录详细结果
+            let successful = results.successful
+            let failed = results.failed
+            
+            print("✅ 压缩完成：成功 \(successful.count) 个，失败 \(failed.count) 个")
+            
+            if !successful.isEmpty {
+                print("   节省空间：\(AssetItem.formatBytes(results.totalSavings))")
+            }
+            
+            if !failed.isEmpty {
+                print("   失败文件：")
+                for result in failed.prefix(5) {
+                    print("     - \(result.errorDescription ?? "未知错误")")
+                }
+                if failed.count > 5 {
+                    print("     ... 还有 \(failed.count - 5) 个失败")
+                }
+            }
             
             // 提交事务
             try await transactionManager?.commitTransaction()
@@ -89,11 +113,11 @@ class CompressionViewModel: ObservableObject {
             await loadTransactions()
             
         } catch {
-            print("❌ 压缩失败: \(error.localizedDescription)")
+            print("❌ 压缩过程出错: \(error.localizedDescription)")
             await transactionManager?.abortTransaction()
+            print("⚠️ 事务已回滚")
+            throw error
         }
-        
-        isCompressing = false
     }
     
     /// 停止压缩
@@ -173,6 +197,29 @@ class CompressionViewModel: ObservableObject {
     func cleanupOldBackups() async {
         await transactionManager?.cleanupOldBackups(olderThanDays: 7)
         await loadTransactions()
+    }
+    
+    /// 清空所有事务历史（删除所有事务及其备份文件）
+    func clearAllTransactions() async {
+        do {
+            try await transactionManager?.clearAllTransactions()
+            await loadTransactions()
+            print("✅ 已清空所有事务历史")
+        } catch {
+            print("❌ 清空事务历史失败: \(error.localizedDescription)")
+        }
+    }
+    
+    /// 删除单个事务
+    /// - Parameter transaction: 要删除的事务
+    func deleteTransaction(_ transaction: TransactionLog) async {
+        do {
+            try await transactionManager?.deleteTransaction(transaction)
+            await loadTransactions()
+            print("✅ 已删除事务: \(transaction.transactionID)")
+        } catch {
+            print("❌ 删除事务失败: \(error.localizedDescription)")
+        }
     }
 }
 

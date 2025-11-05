@@ -255,6 +255,45 @@ actor TransactionManager {
         }
     }
     
+    /// 清空所有事务历史（删除所有事务及其备份文件）
+    func clearAllTransactions() async throws {
+        do {
+            let transactions = try loadAllTransactions()
+            
+            for transaction in transactions {
+                // 删除备份文件
+                for operation in transaction.entries {
+                    if fileManager.fileExists(atPath: operation.backupPath.path) {
+                        try? fileManager.removeItem(at: operation.backupPath)
+                    }
+                }
+                
+                // 删除事务日志
+                try? transaction.delete(from: transactionsDirectory)
+            }
+            
+            print("✅ 已清空所有事务历史（共 \(transactions.count) 个事务）")
+        } catch {
+            print("❌ 清空事务历史失败: \(error.localizedDescription)")
+            throw error
+        }
+    }
+    
+    /// 删除单个事务及其备份文件
+    /// - Parameter transaction: 要删除的事务
+    func deleteTransaction(_ transaction: TransactionLog) async throws {
+        // 删除备份文件
+        for operation in transaction.entries {
+            if fileManager.fileExists(atPath: operation.backupPath.path) {
+                try? fileManager.removeItem(at: operation.backupPath)
+            }
+        }
+        
+        // 删除事务日志
+        try transaction.delete(from: transactionsDirectory)
+        print("✅ 已删除事务及其备份文件")
+    }
+    
     // MARK: - 查询方法
     
     /// 加载所有事务日志

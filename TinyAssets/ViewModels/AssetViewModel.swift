@@ -27,6 +27,15 @@ class AssetViewModel: ObservableObject {
     @Published var showAlert = false
     @Published var viewMode: ViewMode = .grid
     
+    // 错误处理
+    @Published var showErrorAlert = false
+    @Published var errorTitle: String = ""
+    @Published var errorMessage: String = ""
+    
+    // 工具安装指引
+    @Published var showInstallGuide = false
+    @Published var missingTools: [ToolInstallationGuide] = []
+    
     // MARK: - 服务
     
     private let scanner = AssetScanner()
@@ -90,7 +99,10 @@ class AssetViewModel: ObservableObject {
             
             // 扫描完成
             statistics.scanningInProgress = false
-            
+
+            // 扫描完成后需要完全重新加载界面以显示新数据
+            notifyGridNeedsReload()
+
             // 显示完成消息
             if !assets.isEmpty {
                 let totalSize = AssetItem.formatBytes(assets.totalAllocatedSize)
@@ -160,6 +172,8 @@ class AssetViewModel: ObservableObject {
     /// 切换视图模式
     func toggleViewMode() {
         viewMode = viewMode == .grid ? .list : .grid
+        // 视图模式变化需要完全重新加载界面
+        notifyGridNeedsReload()
     }
     
     /// 更新选择统计
@@ -167,7 +181,12 @@ class AssetViewModel: ObservableObject {
         statistics.selectedCount = assets.filter { $0.isSelected }.count
         statistics.selectedTotalSize = assets.selected.totalAllocatedSize
     }
-    
+
+    /// 发送重新加载通知（用于需要完全刷新界面的情况）
+    private func notifyGridNeedsReload() {
+        NotificationCenter.default.post(name: NSNotification.Name("AssetGridNeedsReload"), object: nil)
+    }
+
     // MARK: - 排序
     
     enum SortOption {
@@ -186,6 +205,8 @@ class AssetViewModel: ObservableObject {
         case .type:
             assets.sort { ascending ? $0.fileExtension < $1.fileExtension : $0.fileExtension > $1.fileExtension }
         }
+        // 排序后需要完全重新加载界面
+        notifyGridNeedsReload()
     }
     
     // MARK: - 筛选
@@ -213,24 +234,92 @@ class AssetViewModel: ObservableObject {
     
     // MARK: - 压缩相关
     
-    /// 开始压缩
+    /// 开始压缩（带预检查）
     func startCompression() {
         Task {
-            await compressionViewModel.startCompression(assets: assets)
+            print("🚀 用户点击「压缩选中」")
             
-            // 更新资产状态和统计
-            updateCompressionStatistics()
+            // 1. 执行预检查
+            let preflightResult = await PreflightChecker.shared.performPreflightCheck(assets: assets)
+            
+            guard preflightResult.canCompress else {
+                // 预检查失败，显示错误弹窗
+                print("❌ 预检查失败：\(preflightResult.reason ?? "未知原因")")
+                
+                // 检查是否需要显示工具安装指引
+                let toolStatus = preflightResult.toolStatus
+                var tools: [ToolInstallationGuide] = []
+                if !toolStatus.pngquantAvailable {
+                    tools.append(.pngquant)
+                }
+                if !toolStatus.cjpegAvailable {
+                    tools.append(.mozjpeg)
+                }
+                
+                if !tools.isEmpty {
+                    // 显示工具安装指引
+                    missingTools = tools
+                    errorTitle = "缺少压缩工具"
+                    errorMessage = preflightResult.reason ?? "请安装必要的压缩工具"
+                    showInstallGuide = true
+                } else {
+                    // 显示普通错误提示
+                    showError(title: "无法开始压缩", message: preflightResult.reason ?? "未知错误")
+                }
+                return
+            }
+            
+            print("✅ 预检查通过，开始压缩...")
+            
+            // 2. 开始压缩
+            do {
+                try await compressionViewModel.startCompression(assets: assets)
+                
+                // 3. 更新资产状态和统计
+                updateCompressionStatistics()
+                
+                // 4. 显示压缩结果
+                let results = compressionViewModel.compressionResults
+                let successCount = results.filter { $0.success }.count
+                let failedCount = results.filter { !$0.success }.count
+                
+                if failedCount > 0 {
+                    let message = """
+                    压缩完成
+                    
+                    成功：\(successCount) 个
+                    失败：\(failedCount) 个
+                    
+                    请查看控制台日志了解详细信息
+                    """
+                    showError(title: "部分文件压缩失败", message: message)
+                } else {
+                    print("✅ 全部压缩成功：\(successCount) 个文件")
+                }
+                
+            } catch {
+                // 捕获压缩过程中的错误
+                print("❌ 压缩过程出错：\(error.localizedDescription)")
+                showError(title: "压缩失败", message: error.localizedDescription)
+            }
         }
+    }
+    
+    /// 显示错误弹窗
+    private func showError(title: String, message: String) {
+        errorTitle = title
+        errorMessage = message
+        showErrorAlert = true
     }
     
     /// 更新压缩统计
     func updateCompressionStatistics() {
         let results = compressionViewModel.compressionResults
-        
+
         statistics.completedCount = results.filter { $0.success }.count
         statistics.failedCount = results.filter { !$0.success }.count
         statistics.totalSavings = results.totalSavings
-        
+
         // 更新每个资产的状态
         for result in results {
             if let index = assets.firstIndex(where: { $0.id == result.assetID }) {
@@ -242,6 +331,9 @@ class AssetViewModel: ObservableObject {
                 }
             }
         }
+
+        // 压缩完成后需要重新加载界面以显示状态更新
+        notifyGridNeedsReload()
     }
 }
 

@@ -13,11 +13,11 @@ struct AssetGridView: NSViewRepresentable {
     @ObservedObject var viewModel: AssetViewModel
 
     func makeNSView(context: Context) -> NSView {
-        let containerView = NSView()
+        let containerView = ContainerView()
 
         // 先创建 AppKit 窗口控制器
         let windowController = AppKitWindowController(viewModel: viewModel)
-        
+
         // 保存引用以便后续更新（必须在创建工具栏之前）
         context.coordinator.windowController = windowController
 
@@ -56,12 +56,21 @@ struct AssetGridView: NSViewRepresentable {
             scrollView.bottomAnchor.constraint(equalTo: containerView.bottomAnchor)
         ])
 
+        // 设置容器视图的引用，以便监听尺寸变化
+        containerView.windowController = windowController
+
         return containerView
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        // 当资产数据变化时，重新加载
-        context.coordinator.windowController?.reloadData()
+        // 只有在视图模式变化时才需要重新加载整个列表
+        // 其他情况下（比如选择状态变化），由具体的操作方法处理
+        if let containerView = nsView as? ContainerView {
+            containerView.updateLayoutForCurrentMode()
+        }
+
+        // 更新按钮状态（扫描时禁用）
+        context.coordinator.windowController?.updateButtonStates(isScanning: viewModel.statistics.scanningInProgress)
     }
 
     func makeCoordinator() -> Coordinator {
@@ -71,7 +80,8 @@ struct AssetGridView: NSViewRepresentable {
     class Coordinator {
         var windowController: AppKitWindowController?
         private var previewObserver: NSObjectProtocol?
-        
+        private var reloadObserver: NSObjectProtocol?
+
         init(viewModel: AssetViewModel) {
             // 监听预览通知
             previewObserver = NotificationCenter.default.addObserver(
@@ -81,10 +91,22 @@ struct AssetGridView: NSViewRepresentable {
             ) { [weak self] _ in
                 self?.windowController?.previewSelectedAssets()
             }
+
+            // 监听重新加载通知（用于排序、扫描完成等需要完全刷新的情况）
+            reloadObserver = NotificationCenter.default.addObserver(
+                forName: NSNotification.Name("AssetGridNeedsReload"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.windowController?.reloadData()
+            }
         }
         
         deinit {
             if let observer = previewObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            if let observer = reloadObserver {
                 NotificationCenter.default.removeObserver(observer)
             }
         }
@@ -98,14 +120,17 @@ struct AssetGridView: NSViewRepresentable {
         // 全选按钮
         let selectAllButton = NSButton(title: "全选", target: windowController, action: #selector(AppKitWindowController.selectAll))
         selectAllButton.bezelStyle = .rounded
+        windowController?.selectAllButton = selectAllButton
 
         // 取消全选按钮
         let deselectAllButton = NSButton(title: "取消全选", target: windowController, action: #selector(AppKitWindowController.deselectAll))
         deselectAllButton.bezelStyle = .rounded
+        windowController?.deselectAllButton = deselectAllButton
 
         // 反选按钮
         let invertSelectionButton = NSButton(title: "反选", target: windowController, action: #selector(AppKitWindowController.invertSelection))
         invertSelectionButton.bezelStyle = .rounded
+        windowController?.invertSelectionButton = invertSelectionButton
 
         // 选择大于菜单（更细粒度）
         let selectBySizeMenu = NSMenu()
@@ -116,6 +141,7 @@ struct AssetGridView: NSViewRepresentable {
         let selectBySizeButton = NSPopUpButton(title: "选择大于", target: nil, action: nil)
         selectBySizeButton.menu = selectBySizeMenu
         selectBySizeButton.bezelStyle = .rounded
+        windowController?.selectBySizeButton = selectBySizeButton
 
         // 设置菜单项的目标
         for item in selectBySizeMenu.items {
@@ -136,6 +162,7 @@ struct AssetGridView: NSViewRepresentable {
         let sortButton = NSPopUpButton(title: "排序", target: nil, action: nil)
         sortButton.menu = sortMenu
         sortButton.bezelStyle = .rounded
+        windowController?.sortButton = sortButton
 
         // 设置排序菜单项的目标
         for item in sortMenu.items {
@@ -193,10 +220,23 @@ class AppKitWindowController: NSObject {
 
     weak var viewModel: AssetViewModel?
     let collectionView: AssetCollectionView
-    private let itemIdentifier = NSUserInterfaceItemIdentifier("AssetCell")
+    
+    // 两种不同的 Cell 标识符
+    private let gridCellIdentifier = NSUserInterfaceItemIdentifier("AssetGridCell")
+    private let listCellIdentifier = NSUserInterfaceItemIdentifier("AssetListCell")
+    
+    // 布局配置
     private let gridCellSize = CGSize(width: 200, height: 220)
-    private let listCellSize = CGSize(width: 800, height: 80)
+    private let listCellHeight: CGFloat = 64
+    
     private var currentLayout: NSCollectionViewFlowLayout?
+    
+    // 工具栏按钮引用（用于扫描时禁用）
+    weak var selectAllButton: NSButton?
+    weak var deselectAllButton: NSButton?
+    weak var invertSelectionButton: NSButton?
+    weak var selectBySizeButton: NSPopUpButton?
+    weak var sortButton: NSPopUpButton?
 
     // MARK: - 初始化
 
@@ -224,9 +264,11 @@ class AppKitWindowController: NSObject {
         collectionView.collectionViewLayout = flowLayout
         currentLayout = flowLayout
 
-        // 注册单元格 - 必须在设置 dataSource 之前
-        print("📝 注册 AssetCell，identifier: \(itemIdentifier)")
-        collectionView.register(AssetCell.self, forItemWithIdentifier: itemIdentifier)
+        // 注册两种不同的单元格 - 必须在设置 dataSource 之前
+        print("📝 注册 GridCell，identifier: \(gridCellIdentifier)")
+        collectionView.register(AssetGridCell.self, forItemWithIdentifier: gridCellIdentifier)
+        print("📝 注册 ListCell，identifier: \(listCellIdentifier)")
+        collectionView.register(AssetListCell.self, forItemWithIdentifier: listCellIdentifier)
 
         // 设置数据源和代理
         collectionView.dataSource = self
@@ -249,6 +291,15 @@ class AppKitWindowController: NSObject {
     /// 重新加载数据
     func reloadData() {
         collectionView.reloadData()
+    }
+    
+    /// 更新按钮状态（扫描时禁用选择和排序按钮）
+    func updateButtonStates(isScanning: Bool) {
+        selectAllButton?.isEnabled = !isScanning
+        deselectAllButton?.isEnabled = !isScanning
+        invertSelectionButton?.isEnabled = !isScanning
+        selectBySizeButton?.isEnabled = !isScanning
+        sortButton?.isEnabled = !isScanning
     }
 
     /// 全选
@@ -282,8 +333,32 @@ class AppKitWindowController: NSObject {
     func toggleSelection(for assetID: UUID) {
         Task { @MainActor in
             guard let viewModel = viewModel else { return }
+            
+            // 找到资产的索引
+            guard let assetIndex = viewModel.assets.firstIndex(where: { $0.id == assetID }) else { return }
+            
+            // 更新 ViewModel 中的数据
             viewModel.toggleSelection(for: assetID)
-            reloadData()
+            
+            // 只更新对应的 cell，而不是整个列表
+            let indexPath = IndexPath(item: assetIndex, section: 0)
+            
+            // 检查该 cell 是否可见
+            if let cell = collectionView.item(at: indexPath) {
+                let updatedAsset = viewModel.assets[assetIndex]
+                
+                // 根据当前视图模式更新不同类型的 cell
+                switch viewModel.viewMode {
+                case .grid:
+                    if let gridCell = cell as? AssetGridCell {
+                        gridCell.configure(with: updatedAsset, windowController: self)
+                    }
+                case .list:
+                    if let listCell = cell as? AssetListCell {
+                        listCell.configure(with: updatedAsset, windowController: self)
+                    }
+                }
+            }
         }
     }
 
@@ -377,22 +452,45 @@ class AppKitWindowController: NSObject {
         }
     }
 
-    private func updateLayout(for mode: ViewMode) {
+    func updateLayout(for mode: ViewMode) {
         guard let layout = currentLayout else { return }
-        
+
         switch mode {
         case .grid:
+            // 网格模式：固定大小的网格
             layout.itemSize = gridCellSize
             layout.minimumInteritemSpacing = 16
             layout.minimumLineSpacing = 16
             layout.sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
+            
         case .list:
-            layout.itemSize = listCellSize
-            layout.minimumInteritemSpacing = 8
-            layout.minimumLineSpacing = 4
-            layout.sectionInset = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+            // 列表模式：根据容器宽度动态计算列数和宽度
+            let containerWidth = collectionView.frame.width
+            let horizontalPadding: CGFloat = 32 // 左右边距总和
+            let interitemSpacing: CGFloat = 16 // 列间距
+            
+            // 根据容器宽度决定列数
+            let columns: Int
+            let minCellWidth: CGFloat = 400
+            
+            if containerWidth > 1200 {
+                columns = 3
+            } else if containerWidth > 800 {
+                columns = 2
+            } else {
+                columns = 1
+            }
+            
+            // 计算每个 cell 的宽度
+            let availableWidth = containerWidth - horizontalPadding - (CGFloat(columns - 1) * interitemSpacing)
+            let cellWidth = max(availableWidth / CGFloat(columns), minCellWidth)
+            
+            layout.itemSize = CGSize(width: cellWidth, height: listCellHeight)
+            layout.minimumInteritemSpacing = interitemSpacing
+            layout.minimumLineSpacing = 8
+            layout.sectionInset = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         }
-        
+
         collectionView.collectionViewLayout?.invalidateLayout()
     }
 
@@ -446,16 +544,30 @@ extension AppKitWindowController: NSCollectionViewDataSource {
     }
 
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
-        guard let item = collectionView.makeItem(withIdentifier: itemIdentifier, for: indexPath) as? AssetCell else {
-            print("❌ 无法创建 AssetCell，identifier: \(itemIdentifier)")
-            fatalError("Failed to dequeue AssetCell")
+        guard let viewModel = viewModel else {
+            fatalError("ViewModel is nil")
         }
-
-        if let asset = viewModel?.assets[indexPath.item], let viewMode = viewModel?.viewMode {
-            item.configure(with: asset, viewMode: viewMode, windowController: self)
+        
+        let asset = viewModel.assets[indexPath.item]
+        
+        // 根据当前视图模式选择不同的 Cell
+        switch viewModel.viewMode {
+        case .grid:
+            guard let cell = collectionView.makeItem(withIdentifier: gridCellIdentifier, for: indexPath) as? AssetGridCell else {
+                print("❌ 无法创建 AssetGridCell")
+                fatalError("Failed to dequeue AssetGridCell")
+            }
+            cell.configure(with: asset, windowController: self)
+            return cell
+            
+        case .list:
+            guard let cell = collectionView.makeItem(withIdentifier: listCellIdentifier, for: indexPath) as? AssetListCell else {
+                print("❌ 无法创建 AssetListCell")
+                fatalError("Failed to dequeue AssetListCell")
+            }
+            cell.configure(with: asset, windowController: self)
+            return cell
         }
-
-        return item
     }
 }
 
@@ -465,9 +577,9 @@ extension AppKitWindowController: NSCollectionViewDelegate {
     // NSCollectionView 的 isSelectable 被设置为 false
 }
 
-// MARK: - AssetCell
+// MARK: - AssetGridCell（网格模式）
 
-class AssetCell: NSCollectionViewItem {
+class AssetGridCell: NSCollectionViewItem {
 
     // MARK: - UI 组件
 
@@ -512,20 +624,18 @@ class AssetCell: NSCollectionViewItem {
         label.textColor = .white
         label.alignment = .center
         label.wantsLayer = true
-        label.layer?.cornerRadius = 4
+        label.layer?.cornerRadius = 6  // 稍微大一点的圆角
         label.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.8).cgColor
+
         return label
     }()
     
     // 点击区域（用于cell联动选中）
     private let clickTrackingArea: NSTrackingArea? = nil
 
-    private var containerView: NSView!
     private var currentAsset: AssetItem?
     private var thumbnailTask: Task<Void, Never>?
     private weak var windowController: AppKitWindowController?
-    private var currentViewMode: ViewMode = .grid
-    private var layoutConstraints: [NSLayoutConstraint] = []
     
     // MARK: - 初始化
     
@@ -552,24 +662,6 @@ class AssetCell: NSCollectionViewItem {
         windowController?.toggleSelection(for: asset.id)
     }
     
-    private func updateLayoutForViewMode(_ mode: ViewMode) {
-        // 移除旧约束
-        if !layoutConstraints.isEmpty {
-            NSLayoutConstraint.deactivate(layoutConstraints)
-            layoutConstraints.removeAll()
-        }
-        
-        // 根据模式设置新约束
-        switch mode {
-        case .grid:
-            setupGridLayout()
-        case .list:
-            setupListLayout()
-        }
-        
-        currentViewMode = mode
-    }
-    
     private func setupLayout() {
         // 添加所有子视图
         view.addSubview(thumbnailImageView)
@@ -585,12 +677,8 @@ class AssetCell: NSCollectionViewItem {
         fileSizeLabel.translatesAutoresizingMaskIntoConstraints = false
         fileTypeLabel.translatesAutoresizingMaskIntoConstraints = false
         
-        // 设置约束 - 默认网格布局
-        setupGridLayout()
-    }
-    
-    private func setupGridLayout() {
-        let constraints = [
+        // 网格布局约束
+        NSLayoutConstraint.activate([
             // 缩略图 - 增大空间，减少边距
             thumbnailImageView.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
             thumbnailImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
@@ -618,58 +706,14 @@ class AssetCell: NSCollectionViewItem {
             fileSizeLabel.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 2),
             fileSizeLabel.leadingAnchor.constraint(equalTo: fileNameLabel.leadingAnchor),
             fileSizeLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -8)
-        ]
-        
-        NSLayoutConstraint.activate(constraints)
-        layoutConstraints = constraints
-    }
-    
-    private func setupListLayout() {
-        // 列表模式：水平布局
-        let constraints = [
-            // 缩略图 - 固定大小在左侧
-            thumbnailImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 8),
-            thumbnailImageView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            thumbnailImageView.widthAnchor.constraint(equalToConstant: 64),
-            thumbnailImageView.heightAnchor.constraint(equalToConstant: 64),
-            
-            // 文件类型标签 - 在图片右下角
-            fileTypeLabel.trailingAnchor.constraint(equalTo: thumbnailImageView.trailingAnchor, constant: -4),
-            fileTypeLabel.bottomAnchor.constraint(equalTo: thumbnailImageView.bottomAnchor, constant: -4),
-            fileTypeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 30),
-            fileTypeLabel.heightAnchor.constraint(equalToConstant: 16),
-            
-            // 复选框 - 紧跟图片
-            checkboxButton.leadingAnchor.constraint(equalTo: thumbnailImageView.trailingAnchor, constant: 12),
-            checkboxButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            checkboxButton.widthAnchor.constraint(equalToConstant: 18),
-            checkboxButton.heightAnchor.constraint(equalToConstant: 18),
-            
-            // 文件名 - 水平排列
-            fileNameLabel.leadingAnchor.constraint(equalTo: checkboxButton.trailingAnchor, constant: 8),
-            fileNameLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -8),
-            fileNameLabel.widthAnchor.constraint(equalToConstant: 300),
-            
-            // 文件大小 - 文件名下方
-            fileSizeLabel.leadingAnchor.constraint(equalTo: fileNameLabel.leadingAnchor),
-            fileSizeLabel.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 2)
-        ]
-        
-        NSLayoutConstraint.activate(constraints)
-        layoutConstraints = constraints
+        ])
     }
     
     // MARK: - 配置
 
-    func configure(with asset: AssetItem, viewMode: ViewMode, windowController: AppKitWindowController) {
+    func configure(with asset: AssetItem, windowController: AppKitWindowController) {
         currentAsset = asset
-        currentViewMode = viewMode
         self.windowController = windowController
-        
-        // 如果视图模式改变，更新布局
-        if currentViewMode != viewMode {
-            updateLayoutForViewMode(viewMode)
-        }
 
         // 设置文本信息
         fileNameLabel.stringValue = asset.fileName
@@ -759,6 +803,244 @@ class AssetCell: NSCollectionViewItem {
         thumbnailTask = nil
         thumbnailImageView.image = nil
         currentAsset = nil
+    }
+}
+
+// MARK: - AssetListCell（列表模式）
+
+class AssetListCell: NSCollectionViewItem {
+    
+    // MARK: - UI 组件
+    
+    private let thumbnailImageView: NSImageView = {
+        let imageView = NSImageView()
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.wantsLayer = true
+        imageView.layer?.cornerRadius = 6
+        imageView.layer?.masksToBounds = true
+        imageView.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        return imageView
+    }()
+    
+    private let fileTypeLabel: NSTextField = {
+        let label = NSTextField(labelWithString: "")
+        label.font = .systemFont(ofSize: 9, weight: .semibold)
+        label.textColor = .white
+        label.alignment = .center
+        label.wantsLayer = true
+        label.layer?.cornerRadius = 4
+        label.layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.85).cgColor
+        return label
+    }()
+    
+    private let fileNameLabel: NSTextField = {
+        let label = NSTextField(labelWithString: "")
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.lineBreakMode = .byTruncatingMiddle
+        label.maximumNumberOfLines = 1
+        return label
+    }()
+    
+    private let fileSizeLabel: NSTextField = {
+        let label = NSTextField(labelWithString: "")
+        label.font = .systemFont(ofSize: 12)
+        label.textColor = .secondaryLabelColor
+        return label
+    }()
+    
+    private let checkboxButton: NSButton = {
+        let button = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        return button
+    }()
+    
+    private var currentAsset: AssetItem?
+    private var thumbnailTask: Task<Void, Never>?
+    private weak var windowController: AppKitWindowController?
+    
+    // MARK: - 初始化
+    
+    override func loadView() {
+        view = NSView()
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
+        view.layer?.cornerRadius = 8
+        view.layer?.borderWidth = 1.5
+        view.layer?.borderColor = NSColor.clear.cgColor
+        
+        setupLayout()
+        setupClickHandling()
+    }
+    
+    private func setupClickHandling() {
+        let clickGesture = NSClickGestureRecognizer(target: self, action: #selector(cellClicked(_:)))
+        view.addGestureRecognizer(clickGesture)
+    }
+    
+    @objc private func cellClicked(_ sender: NSClickGestureRecognizer) {
+        guard let asset = currentAsset else { return }
+        windowController?.toggleSelection(for: asset.id)
+    }
+    
+    private func setupLayout() {
+        // 添加所有子视图
+        view.addSubview(thumbnailImageView)
+        view.addSubview(fileTypeLabel)
+        view.addSubview(fileNameLabel)
+        view.addSubview(fileSizeLabel)
+        view.addSubview(checkboxButton)
+        
+        // 禁用自动布局
+        thumbnailImageView.translatesAutoresizingMaskIntoConstraints = false
+        fileTypeLabel.translatesAutoresizingMaskIntoConstraints = false
+        fileNameLabel.translatesAutoresizingMaskIntoConstraints = false
+        fileSizeLabel.translatesAutoresizingMaskIntoConstraints = false
+        checkboxButton.translatesAutoresizingMaskIntoConstraints = false
+        
+        // 列表布局约束：横向紧凑布局
+        NSLayoutConstraint.activate([
+            // 缩略图 - 左侧小图标
+            thumbnailImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+            thumbnailImageView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            thumbnailImageView.widthAnchor.constraint(equalToConstant: 40),
+            thumbnailImageView.heightAnchor.constraint(equalToConstant: 40),
+
+            // 文件类型标签 - 叠加在图片右下角
+            fileTypeLabel.trailingAnchor.constraint(equalTo: thumbnailImageView.trailingAnchor, constant: -2),
+            fileTypeLabel.bottomAnchor.constraint(equalTo: thumbnailImageView.bottomAnchor, constant: -2),
+            fileTypeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 28),
+            fileTypeLabel.heightAnchor.constraint(equalToConstant: 14),
+
+            // 文件名 - 紧跟图片
+            fileNameLabel.leadingAnchor.constraint(equalTo: thumbnailImageView.trailingAnchor, constant: 12),
+            fileNameLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -8),
+            fileNameLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 200),
+            
+            // 文件大小 - 文件名下方
+            fileSizeLabel.leadingAnchor.constraint(equalTo: fileNameLabel.leadingAnchor),
+            fileSizeLabel.topAnchor.constraint(equalTo: fileNameLabel.bottomAnchor, constant: 2),
+
+            // 复选框 - 右侧
+            checkboxButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+            checkboxButton.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            checkboxButton.widthAnchor.constraint(equalToConstant: 18),
+            checkboxButton.heightAnchor.constraint(equalToConstant: 18)
+        ])
+    }
+    
+    // MARK: - 配置
+
+    func configure(with asset: AssetItem, windowController: AppKitWindowController) {
+        currentAsset = asset
+        self.windowController = windowController
+
+        // 设置文本信息
+        fileNameLabel.stringValue = asset.fileName
+        fileSizeLabel.stringValue = asset.formattedAllocatedSize
+        fileTypeLabel.stringValue = asset.fileExtension.uppercased()
+
+        // 设置复选框状态和动作
+        checkboxButton.state = asset.isSelected ? .on : .off
+        checkboxButton.target = self
+        checkboxButton.action = #selector(checkboxClicked(_:))
+
+        // 更新选中状态样式
+        updateSelectionAppearance(isSelected: asset.isSelected)
+
+        // 取消之前的加载任务
+        thumbnailTask?.cancel()
+
+        // 异步加载缩略图
+        loadThumbnail(for: asset.url)
+    }
+
+    // MARK: - 复选框点击处理
+
+    @objc private func checkboxClicked(_ sender: NSButton) {
+        guard let asset = currentAsset else { return }
+        windowController?.toggleSelection(for: asset.id)
+    }
+    
+    // MARK: - 缩略图加载
+    
+    private func loadThumbnail(for url: URL) {
+        thumbnailImageView.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+        
+        thumbnailTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self = self else { return }
+            let thumbnail = await self.generateThumbnail(for: url)
+
+            await MainActor.run {
+                self.thumbnailImageView.image = thumbnail
+            }
+        }
+    }
+    
+    private nonisolated func generateThumbnail(for url: URL) async -> NSImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 80
+        ]
+        
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        
+        let size = NSSize(width: cgImage.width, height: cgImage.height)
+        return NSImage(cgImage: cgImage, size: size)
+    }
+    
+    // MARK: - 选中状态
+    
+    override var isSelected: Bool {
+        didSet {
+            updateSelectionAppearance(isSelected: isSelected)
+        }
+    }
+    
+    private func updateSelectionAppearance(isSelected: Bool) {
+        view.layer?.borderColor = isSelected 
+            ? NSColor.systemBlue.cgColor 
+            : NSColor.clear.cgColor
+        
+        view.layer?.backgroundColor = isSelected
+            ? NSColor.systemBlue.withAlphaComponent(0.08).cgColor
+            : NSColor.controlBackgroundColor.cgColor
+    }
+    
+    // MARK: - 清理
+    
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        thumbnailTask?.cancel()
+        thumbnailTask = nil
+        thumbnailImageView.image = nil
+        currentAsset = nil
+    }
+}
+
+/// 自定义容器视图，监听尺寸变化以更新列表布局
+class ContainerView: NSView {
+    weak var windowController: AppKitWindowController?
+
+    override func layout() {
+        super.layout()
+        // 当视图尺寸改变时，更新列表布局
+        updateLayoutForCurrentMode()
+    }
+
+    func updateLayoutForCurrentMode() {
+        guard let windowController = windowController,
+              let viewModel = windowController.viewModel else { return }
+
+        // 只在列表模式下更新布局
+        if viewModel.viewMode == ViewMode.list {
+            windowController.updateLayout(for: ViewMode.list)
+        }
     }
 }
 

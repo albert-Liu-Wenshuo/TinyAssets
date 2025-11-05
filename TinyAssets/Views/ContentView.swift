@@ -40,8 +40,18 @@ struct ContentView: View {
                 dismissButton: .default(Text("确定"))
             )
         }
+        .alert(isPresented: $viewModel.showErrorAlert) {
+            Alert(
+                title: Text(viewModel.errorTitle),
+                message: Text(viewModel.errorMessage),
+                dismissButton: .default(Text("确定"))
+            )
+        }
         .sheet(isPresented: $showTransactionHistory) {
             TransactionHistoryView()
+        }
+        .sheet(isPresented: $viewModel.showInstallGuide) {
+            ToolInstallationGuideView(tools: viewModel.missingTools)
         }
     }
 }
@@ -280,6 +290,256 @@ struct StatusBadge: View {
         case .completed: return .green
         case .failed: return .red
         case .reverted: return .purple
+        }
+    }
+}
+
+// MARK: - 工具安装指引视图
+
+struct ToolInstallationGuideView: View {
+    let tools: [ToolInstallationGuide]
+    @Environment(\.dismiss) private var dismiss
+    
+    var body: some View {
+        VStack(spacing: 0) {
+            // 标题栏
+            HStack {
+                Image(systemName: "wrench.and.screwdriver")
+                    .font(.title2)
+                    .foregroundColor(.accentColor)
+                
+                Text("压缩工具安装指引")
+                    .font(.title2)
+                    .fontWeight(.semibold)
+                
+                Spacer()
+                
+                Button(action: {
+                    dismiss()
+                }) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.title2)
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding()
+            
+            Divider()
+            
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    // 说明
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("TinyAssets 需要以下压缩工具才能工作：")
+                            .font(.body)
+                        
+                        Text("这些工具是开源的、免费的，并且被广泛使用。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal)
+                    .padding(.top)
+                    
+                    // 工具列表
+                    ForEach(tools, id: \.toolName) { tool in
+                        ToolInstallCard(tool: tool)
+                    }
+                    
+                    // 安装步骤
+                    InstallationStepsView()
+                    
+                    // 底部提示
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("💡 提示")
+                            .font(.headline)
+                        
+                        Text("安装完成后，请重启 TinyAssets 或点击「刷新检测」按钮")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding()
+                    .background(Color.accentColor.opacity(0.1))
+                    .cornerRadius(12)
+                    .padding(.horizontal)
+                }
+                .padding(.bottom)
+            }
+            
+            Divider()
+            
+            // 底部按钮
+            HStack {
+                Button(action: {
+                    Task {
+                        await PreflightChecker.shared.clearCache()
+                        // 重新检测
+                        let _ = await PreflightChecker.shared.getToolStatus(forceRefresh: true)
+                    }
+                }) {
+                    Label("刷新检测", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                
+                Spacer()
+                
+                Button(action: {
+                    dismiss()
+                }) {
+                    Text("关闭")
+                        .frame(minWidth: 80)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding()
+        }
+        .frame(width: 600, height: 500)
+    }
+}
+
+struct ToolInstallCard: View {
+    let tool: ToolInstallationGuide
+    @State private var copied = false
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // 工具名称
+            HStack {
+                Image(systemName: "cube.box")
+                    .foregroundColor(.accentColor)
+                
+                Text(tool.toolName)
+                    .font(.headline)
+                
+                Spacer()
+            }
+            
+            // 描述
+            Text(tool.description)
+                .font(.caption)
+                .foregroundColor(.secondary)
+            
+            // 安装命令
+            HStack {
+                Text(tool.installCommand)
+                    .font(.system(.body, design: .monospaced))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.secondary.opacity(0.1))
+                    .cornerRadius(8)
+                
+                Button(action: {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(tool.installCommand, forType: .string)
+                    copied = true
+                    
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        copied = false
+                    }
+                }) {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .foregroundColor(copied ? .green : .accentColor)
+                }
+                .buttonStyle(.plain)
+                .help("复制命令")
+            }
+        }
+        .padding()
+        .background(Color.secondary.opacity(0.05))
+        .cornerRadius(12)
+        .padding(.horizontal)
+    }
+}
+
+struct InstallationStepsView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("安装步骤")
+                .font(.headline)
+            
+            VStack(alignment: .leading, spacing: 12) {
+                StepRow(
+                    number: 1,
+                    title: "安装 Homebrew（如果还没有）",
+                    command: "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+                    description: "Homebrew 是 macOS 的包管理器"
+                )
+                
+                StepRow(
+                    number: 2,
+                    title: "安装压缩工具",
+                    command: nil,
+                    description: "复制上方的安装命令到终端执行"
+                )
+                
+                StepRow(
+                    number: 3,
+                    title: "验证安装",
+                    command: "pngquant --version && cjpeg -version",
+                    description: "确认工具已正确安装"
+                )
+            }
+        }
+        .padding()
+        .background(Color.secondary.opacity(0.05))
+        .cornerRadius(12)
+        .padding(.horizontal)
+    }
+}
+
+struct StepRow: View {
+    let number: Int
+    let title: String
+    let command: String?
+    let description: String
+    @State private var copied = false
+    
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            // 步骤编号
+            Text("\(number)")
+                .font(.headline)
+                .foregroundColor(.white)
+                .frame(width: 28, height: 28)
+                .background(Color.accentColor)
+                .clipShape(Circle())
+            
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(.subheadline)
+                    .fontWeight(.medium)
+                
+                Text(description)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                
+                if let command = command {
+                    HStack {
+                        Text(command)
+                            .font(.system(.caption, design: .monospaced))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.1))
+                            .cornerRadius(6)
+                        
+                        Button(action: {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(command, forType: .string)
+                            copied = true
+                            
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                copied = false
+                            }
+                        }) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.caption)
+                                .foregroundColor(copied ? .green : .accentColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 4)
+                }
+            }
         }
     }
 }
