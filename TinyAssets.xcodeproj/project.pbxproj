@@ -13,6 +13,9 @@
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		18956E632EBAF8880046AB68 /* TinyAssets */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			explicitFolders = (
+				plans,
+			);
 			path = TinyAssets;
 			sourceTree = "<group>";
 		};

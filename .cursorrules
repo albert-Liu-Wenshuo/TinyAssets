@@ -1,0 +1,441 @@
+# Project Hydra - 开发规则
+
+## 📚 开发指引文档
+
+**重要：执行任何开发任务前，必须参照以下指引文档**
+
+### 核心指引文档位置
+所有核心开发指引文档位于：`TinyAssets/plans/guide/`
+
+### 必读文档清单
+
+1. **架构指引** - `guide/architecture-guide.md`
+   - 系统架构设计
+   - 设计模式应用
+   - 并发架构
+   - 数据流向
+   - 关键技术决策理由
+
+2. **文件指引** - `guide/file-guide.md`
+   - 完整文件结构
+   - 每个文件的作用和职责
+   - 文件依赖关系
+   - 修改优先级
+   - 快速定位指引
+
+3. **代码指引** - `guide/code-guide.md`
+   - 核心代码实现说明
+   - 关键技术点详解
+   - 性能优化策略
+   - 代码示例和最佳实践
+
+4. **功能流程指引** - `guide/workflow-guide.md`
+   - 完整功能流程
+   - 用户操作到系统响应
+   - 数据流向和状态变化
+   - 各模块协作方式
+
+### 开发规则
+
+#### 规则 1：任务执行前必须先查阅指引
+- ✅ **必须**：在修改任何代码前，先查阅相关指引文档
+- ✅ **必须**：理解文件职责和依赖关系后再动手
+- ✅ **必须**：遵循指引中的最佳实践和设计模式
+
+#### 规则 2：新功能开发流程
+1. 查阅 `architecture-guide.md` 了解系统架构
+2. 查阅 `file-guide.md` 确定需要修改的文件
+3. 查阅 `code-guide.md` 了解相关代码实现
+4. 查阅 `workflow-guide.md` 理解功能流程
+5. 开始编码
+
+#### 规则 3：代码修改原则
+- 保持与指引文档的一致性
+- 如需偏离指引，必须有充分理由并更新文档
+- 新增功能后，及时更新相关指引文档
+
+#### 规则 4：问题排查流程
+1. 查阅 `workflow-guide.md` 确认正常流程
+2. 查阅 `code-guide.md` 检查实现细节
+3. 查阅 `file-guide.md` 确认文件依赖
+4. 使用 Instruments 进行性能分析
+
+---
+
+## 核心架构原则
+
+### 性能优先
+- 所有 I/O 操作必须异步执行，禁止阻塞主线程
+- 目标：扫描万级文件项目 < 10 秒
+- 目标：UI 滚动保持 60 FPS
+- 图像加载前必须先缩略图化到显示尺寸
+
+### 混合架构策略
+- SwiftUI：应用外壳、工具栏、统计面板
+- AppKit (NSCollectionView)：高密度网格视图（处理数千项资产）
+- 理由：规避 SwiftUI 在 macOS 大列表渲染的性能瓶颈
+
+## Swift 编码规范
+
+### 并发模型（强制）
+```swift
+// ✅ 正确：使用 async/await 和 AsyncStream
+func scanDirectory(_ url: URL) -> AsyncStream<AssetItem> {
+    AsyncStream { continuation in
+        Task {
+            // 异步遍历逻辑
+        }
+    }
+}
+
+// ❌ 禁止：回调地狱
+func scanDirectory(_ url: URL, completion: @escaping ([AssetItem]) -> Void) {
+    // 不允许使用传统回调
+}
+
+// ✅ 正确：并发限制
+await withTaskGroup(of: Result.self, returning: [Result].self) { group in
+    // 限制并发数 = CPU 核心数 - 1
+}
+```
+
+### 文件系统操作
+```swift
+// ✅ 正确：使用 URLResourceKey 获取文件元数据
+let keys: [URLResourceKey] = [.fileSizeKey, .totalFileAllocatedSizeKey]
+let values = try url.resourceValues(forKeys: Set(keys))
+
+// ✅ 正确：原子性文件替换
+try FileManager.default.replaceItemAt(
+    originalURL,
+    withItemAt: compressedURL,
+    backupItemName: backupName,
+    options: .usingNewMetadataOnly
+)
+
+// ❌ 禁止：非原子操作
+try FileManager.default.removeItem(at: originalURL)
+try FileManager.default.moveItem(at: compressedURL, to: originalURL)
+```
+
+### 内存管理
+```swift
+// ✅ 正确：加载前缩略图化
+func loadThumbnail(for url: URL, size: CGSize) async -> NSImage? {
+    // 在后台线程解码并缩放
+    await Task.detached(priority: .userInitiated) {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: max(size.width, size.height)
+              ] as CFDictionary) else { return nil }
+        return NSImage(cgImage: image, size: size)
+    }.value
+}
+
+// ❌ 禁止：直接加载全尺寸图像到内存
+let image = NSImage(contentsOf: url)
+```
+
+## 数据模型设计
+
+### AssetItem（不可变优先）
+```swift
+struct AssetItem: Identifiable, Codable {
+    let id: UUID
+    let url: URL
+    let logicalSize: Int64
+    let allocatedSize: Int64
+    var fileSizeDelta: Int64 = 0
+    var isSelected: Bool = false
+    var status: AssetStatus = .indexed
+}
+
+enum AssetStatus: String, Codable {
+    case indexed
+    case selected
+    case compressing
+    case completed
+    case reverted
+}
+```
+
+## 目录过滤规则
+
+### 必须跳过的目录
+```swift
+let excludedDirectories: Set<String> = [
+    ".git",
+    "Pods",
+    "DerivedData",
+    "build",
+    ".build",
+    "xcuserdata",
+    "node_modules",
+    ".DS_Store"
+]
+```
+
+### 支持的图像格式
+```swift
+let imageExtensions: Set<String> = [
+    "png", "PNG",
+    "jpg", "JPG", "jpeg", "JPEG",
+    "heic", "HEIC"
+]
+```
+
+## 压缩参数配置
+
+### PNG 压缩（pngquant）
+- 质量范围：65-85
+- 标志：`--quality=65-85 --skip-if-larger --force --ext .png`
+- 目标：体积减少 > 50%，保持视觉质量
+
+### JPEG 压缩（MozJPEG）
+- 质量：80
+- 标志：`-quality 80 -progressive -outfile [output]`
+- 渐进式编码优化
+
+## 事务日志规范
+
+### TransactionLog 结构
+```swift
+struct TransactionLog: Codable {
+    let transactionID: UUID
+    let timestamp: Date
+    var entries: [FileOperation]
+}
+
+struct FileOperation: Codable {
+    let originalPath: URL
+    let backupPath: URL
+    let originalSize: Int64
+    let compressedSize: Int64
+    var rollbackStatus: RollbackStatus
+}
+
+enum RollbackStatus: String, Codable {
+    case pending
+    case applied
+    case reverted
+}
+```
+
+### 持久化位置
+- 路径：`~/Library/Application Support/TinyAssets/transactions/`
+- 格式：`transaction_[UUID].json`
+- 保留期：7 天（用户确认后可立即清理）
+
+## UI/UX 规范
+
+### 统计面板（实时更新）
+- **扫描期间**：AsyncStream 驱动的"总资产数"计数器
+- **选择变化**：立即更新"已选大小总计"
+- **压缩期间**：实时显示"节省空间 (MB/GB)"
+- **状态追踪**：逐文件成功/失败状态
+
+### Quick Look 集成
+- 空格键：触发 macOS 原生 Quick Look
+- 避免自定义图像查看器（利用系统缓存）
+
+## 性能基准
+
+1. **扫描性能**：万级文件 < 10 秒
+2. **UI 响应性**：网格滚动 60 FPS
+3. **压缩效率**：PNG 体积减少 > 50%
+4. **事务安全**：100% 可回滚操作
+
+## .xcassets 处理警告
+
+⚠️ **不要尝试修改 .xcassets 内部结构**
+- 检测到 .xcassets 时显示 UI 警告
+- 引导用户使用 Xcode 内置优化
+- 仅处理松散的图像资源文件
+
+## 测试与性能分析
+
+### 必须使用 Xcode Instruments
+- Time Profiler（CPU 热点分析）
+- Allocations（内存泄漏检测）
+- File Activity（I/O 瓶颈识别）
+
+### 关键监控点
+- AsyncStream 扫描吞吐量
+- NSCollectionView 内存占用
+- 压缩任务并发数控制
+- 原子文件操作完整性
+
+---
+
+## 文档组织规范
+
+### 📂 文档结构
+
+所有项目文档必须按以下结构组织：
+
+```
+TinyAssets/plans/
+├── guide/              # 开发指引文档
+│   ├── architecture-guide.md
+│   ├── code-guide.md
+│   ├── file-guide.md
+│   ├── workflow-guide.md
+│   └── README.md
+├── debug/              # 调试和问题文档
+│   ├── YYYY-MM-DD-问题描述.md
+│   └── README.md
+├── changelog/          # 版本更新日志
+│   ├── vX.Y.Z-YYYY-MM-DD.md
+│   └── README.md
+├── technical-spec.md   # 技术规范
+├── performance-guide.md # 性能指南
+└── implementation-summary.md # 实施总结
+```
+
+### 🔗 强制关联规则
+
+#### 规则 1：问题文档必须有唯一 ID
+- **格式**: `DEBUG-XXX`（三位数字）
+- **命名**: `YYYY-MM-DD-问题简短描述.md`
+- **位置**: `TinyAssets/plans/debug/`
+- **索引**: 必须在 `debug/README.md` 中登记
+
+#### 规则 2：每个问题必须关联到 Changelog
+- 在 `changelog/vX.Y.Z-YYYY-MM-DD.md` 中引用 DEBUG-ID
+- 提供问题文档的相对路径链接
+- 记录提交信息（commit message）
+
+#### 规则 3：重要问题必须更新开发规范
+- 如果问题暴露了规范缺失，必须更新 `.cursorrules`
+- 如果涉及架构问题，必须更新 `guide/architecture-guide.md`
+- 如果涉及代码实现，必须更新 `guide/code-guide.md`
+
+#### 规则 4：新功能必须完整文档化
+- 在 `changelog/` 中记录功能详情
+- 在 `guide/` 中添加使用说明
+- 在 `technical-spec.md` 中更新技术规范
+
+### 📝 文档模板
+
+#### 调试文档模板
+```markdown
+# 问题标题
+
+**问题 ID**: DEBUG-XXX
+**日期**: YYYY-MM-DD
+**严重程度**: 🔴/🟡/🟠/🟢
+**状态**: ✅/🚧/⏳
+**相关文件**: 文件列表
+
+## 问题描述
+## 根本原因
+## 解决方案
+## 验证方法
+## 相关问题
+## 代码变更
+## 参考资料
+## 经验教训
+```
+
+#### Changelog 模板
+```markdown
+# 更新日志 vX.Y.Z
+
+**发布日期**: YYYY-MM-DD
+**版本类型**: 初始/功能/修复/重构
+**状态**: 🚧/✅
+
+## 新增功能
+## 问题修复
+## 移除
+## 文档
+## 架构变更
+## 性能指标
+## 已知问题
+## 迁移指南
+```
+
+### 🔍 查找规范
+
+#### 通过问题 ID 查找
+```bash
+# 1. 在 debug/README.md 中找到问题文档
+# 2. 在 changelog/ 中找到相关版本
+# 3. 在 .cursorrules 中查看是否有相关规范
+```
+
+#### 通过功能查找
+```bash
+# 1. 在 changelog/README.md 中按功能索引
+# 2. 在 guide/ 中查看详细实现
+# 3. 在 technical-spec.md 中查看技术细节
+```
+
+### ⚠️ 强制执行
+
+#### AI Assistant 必须遵守
+1. **创建问题文档时**：
+   - 必须分配唯一的 DEBUG-ID
+   - 必须使用标准模板
+   - 必须更新 `debug/README.md` 索引
+   - 必须在相关 changelog 中引用
+
+2. **修复问题时**：
+   - 必须在问题文档中记录解决方案
+   - 必须更新状态为"已解决"
+   - 必须在 changelog 中记录
+   - 必须更新相关指引文档（如需要）
+
+3. **添加新功能时**：
+   - 必须在 changelog 中详细记录
+   - 必须更新相关的 guide 文档
+   - 必须更新 technical-spec.md
+   - 必须提供使用示例
+
+4. **发布版本时**：
+   - 必须创建完整的 changelog
+   - 必须更新所有索引文件
+   - 必须验证所有链接有效
+   - 必须更新统计信息
+
+### 📊 文档质量检查
+
+#### 必须包含的元素
+- [ ] 唯一标识符（DEBUG-ID 或版本号）
+- [ ] 日期和时间戳
+- [ ] 状态标识
+- [ ] 相关文件列表
+- [ ] 详细描述
+- [ ] 解决方案或实现细节
+- [ ] 验证方法
+- [ ] 相关文档链接
+
+#### 禁止的行为
+- ❌ 在项目根目录创建零散的文档
+- ❌ 使用不规范的命名
+- ❌ 缺少索引和关联
+- ❌ 遗漏重要信息
+- ❌ 不更新相关文档
+
+### 🔄 文档维护流程
+
+```
+1. 发现问题/添加功能
+   ↓
+2. 创建/更新相关文档
+   ↓
+3. 分配 ID 和更新索引
+   ↓
+4. 关联到 changelog
+   ↓
+5. 更新开发规范（如需要）
+   ↓
+6. 验证所有链接
+   ↓
+7. 提交代码和文档
+```
+
+---
+
