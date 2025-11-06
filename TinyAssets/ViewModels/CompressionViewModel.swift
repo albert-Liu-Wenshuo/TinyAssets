@@ -63,8 +63,15 @@ class CompressionViewModel: ObservableObject {
         print("🚀 开始压缩 \(selectedAssets.count) 个资产")
         
         isCompressing = true
+        
+        // 完全重置进度状态
         compressionProgress = CompressionProgress()
         compressionProgress.totalAssets = selectedAssets.count
+        compressionProgress.completedCount = 0
+        compressionProgress.failedCount = 0
+        compressionProgress.currentMessage = ""
+        compressionProgress.currentAssetID = nil
+        
         compressionResults.removeAll()
         
         defer { isCompressing = false }
@@ -127,14 +134,28 @@ class CompressionViewModel: ObservableObject {
     }
     
     /// 更新压缩进度
+    /// - Note: 此方法在 MainActor 上同步执行，确保线程安全
+    /// - Note: 每个资产只会调用一次（完成时），不会在开始时调用
+    @MainActor
     private func updateCompressionProgress(assetID: UUID, success: Bool, message: String) {
+        // 更新当前处理的资产信息
         compressionProgress.currentAssetID = assetID
         compressionProgress.currentMessage = message
         
+        // 更新计数器（每个文件只调用一次，所以直接累加即可）
         if success {
             compressionProgress.completedCount += 1
         } else {
             compressionProgress.failedCount += 1
+        }
+        
+        // 打印调试信息
+        let currentTotal = compressionProgress.completedCount + compressionProgress.failedCount
+        print("📊 进度更新: 完成=\(compressionProgress.completedCount), 失败=\(compressionProgress.failedCount), 总计=\(currentTotal)/\(compressionProgress.totalAssets), 进度=\(String(format: "%.1f%%", compressionProgress.progress * 100))")
+        
+        // 验证数据一致性（调试用）
+        if currentTotal > compressionProgress.totalAssets {
+            print("⚠️ 警告：处理总数(\(currentTotal))超过预期总数(\(compressionProgress.totalAssets))！")
         }
     }
     

@@ -129,8 +129,8 @@ actor CompressionEngine {
     ) async -> CompressionResult {
         let startTime = Date()
         
-        // 报告开始
-        await progressHandler(asset.id, false, "开始压缩...")
+        // 注意：不在开始时调用 progressHandler，避免重复计数
+        // 只在完成（成功或失败）时调用一次
         
         do {
             // 根据文件类型选择压缩方法
@@ -300,7 +300,7 @@ actor CompressionEngine {
 // MARK: - 压缩进度跟踪
 
 /// 压缩进度
-struct CompressionProgress {
+struct CompressionProgress: Equatable {
     var totalAssets: Int = 0
     var completedCount: Int = 0
     var failedCount: Int = 0
@@ -314,6 +314,14 @@ struct CompressionProgress {
     
     var isComplete: Bool {
         return (completedCount + failedCount) >= totalAssets
+    }
+    
+    static func == (lhs: CompressionProgress, rhs: CompressionProgress) -> Bool {
+        return lhs.totalAssets == rhs.totalAssets &&
+               lhs.completedCount == rhs.completedCount &&
+               lhs.failedCount == rhs.failedCount &&
+               lhs.currentAssetID == rhs.currentAssetID &&
+               lhs.currentMessage == rhs.currentMessage
     }
 }
 

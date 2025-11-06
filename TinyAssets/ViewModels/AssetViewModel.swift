@@ -36,6 +36,9 @@ class AssetViewModel: ObservableObject {
     @Published var showInstallGuide = false
     @Published var missingTools: [ToolInstallationGuide] = []
     
+    // 压缩进度弹窗
+    @Published var showCompressionProgress = false
+    
     // MARK: - 服务
     
     private let scanner = AssetScanner()
@@ -271,14 +274,31 @@ class AssetViewModel: ObservableObject {
             
             print("✅ 预检查通过，开始压缩...")
             
-            // 2. 开始压缩
+            // 2. 显示压缩进度弹窗
+            showCompressionProgress = true
+            let compressionStartTime = Date()
+            
+            // 3. 开始压缩
             do {
                 try await compressionViewModel.startCompression(assets: assets)
                 
-                // 3. 更新资产状态和统计
+                // 4. 更新资产状态和统计
                 updateCompressionStatistics()
                 
-                // 4. 显示压缩结果
+                // 5. 计算压缩耗时
+                let compressionDuration = Date().timeIntervalSince(compressionStartTime)
+                let minDisplayTime: TimeInterval = 0.75
+                let remainingTime = max(0, minDisplayTime - compressionDuration)
+                
+                // 等待最短显示时间
+                if remainingTime > 0 {
+                    try await Task.sleep(nanoseconds: UInt64(remainingTime * 1_000_000_000))
+                }
+                
+                // 6. 关闭进度弹窗
+                showCompressionProgress = false
+                
+                // 7. 显示压缩结果（如果需要）
                 let results = compressionViewModel.compressionResults
                 let successCount = results.filter { $0.success }.count
                 let failedCount = results.filter { !$0.success }.count
@@ -300,6 +320,17 @@ class AssetViewModel: ObservableObject {
             } catch {
                 // 捕获压缩过程中的错误
                 print("❌ 压缩过程出错：\(error.localizedDescription)")
+                
+                // 确保最短显示时间
+                let compressionDuration = Date().timeIntervalSince(compressionStartTime)
+                let minDisplayTime: TimeInterval = 0.75
+                let remainingTime = max(0, minDisplayTime - compressionDuration)
+                
+                if remainingTime > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(remainingTime * 1_000_000_000))
+                }
+                
+                showCompressionProgress = false
                 showError(title: "压缩失败", message: error.localizedDescription)
             }
         }

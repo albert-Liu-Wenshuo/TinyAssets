@@ -10,6 +10,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var viewModel = AssetViewModel()
     @State private var showTransactionHistory = false
+    @State private var shouldShowTransactionHistoryAfterCompression = false
     
     var body: some View {
         VStack(spacing: 0) {
@@ -52,6 +53,28 @@ struct ContentView: View {
         }
         .sheet(isPresented: $viewModel.showInstallGuide) {
             ToolInstallationGuideView(tools: viewModel.missingTools)
+        }
+        .sheet(isPresented: $viewModel.showCompressionProgress) {
+            CompressionProgressView(
+                viewModel: viewModel.compressionViewModel
+            )
+            .interactiveDismissDisabled() // 阻止用户手动关闭
+        }
+        .onChange(of: viewModel.showCompressionProgress) { isShowing in
+            // 当压缩进度弹窗关闭时，自动打开事务历史
+            if !isShowing && shouldShowTransactionHistoryAfterCompression {
+                shouldShowTransactionHistoryAfterCompression = false
+                // 延迟一帧确保弹窗完全关闭
+                DispatchQueue.main.async {
+                    showTransactionHistory = true
+                }
+            }
+        }
+        .onChange(of: viewModel.compressionViewModel.isCompressing) { isCompressing in
+            // 当压缩开始时，标记需要在完成后显示事务历史
+            if isCompressing {
+                shouldShowTransactionHistoryAfterCompression = true
+            }
         }
     }
 }
@@ -540,6 +563,103 @@ struct StepRow: View {
                     .padding(.top, 4)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 压缩进度弹窗
+
+struct CompressionProgressView: View {
+    @ObservedObject var viewModel: CompressionViewModel
+    @State private var animatedProgress: Double = 0
+    
+    private var progress: CompressionProgress {
+        viewModel.compressionProgress
+    }
+    
+    var body: some View {
+        VStack(spacing: 24) {
+            // 标题
+            Text("正在压缩文件")
+                .font(.title2)
+                .fontWeight(.semibold)
+            
+            // 进度信息
+            VStack(spacing: 16) {
+                // 进度条（确保值在 0...1 范围内）
+                ProgressView(value: min(max(animatedProgress, 0), 1))
+                    .progressViewStyle(.linear)
+                    .scaleEffect(x: 1, y: 2, anchor: .center)
+                    .animation(.linear(duration: 0.3), value: animatedProgress)
+                
+                // 进度文本
+                HStack {
+                    Text("已处理: \(progress.completedCount + progress.failedCount) / \(progress.totalAssets)")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    
+                    Spacer()
+                    
+                    Text("\(Int(min(max(animatedProgress, 0), 1) * 100))%")
+                        .font(.subheadline)
+                        .fontWeight(.medium)
+                        .foregroundColor(.accentColor)
+                        .contentTransition(.numericText())
+                }
+                
+                // 详细信息
+                VStack(spacing: 8) {
+                    if progress.completedCount > 0 {
+                        HStack {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                            Text("成功: \(progress.completedCount) 个")
+                                .font(.caption)
+                        }
+                        .transition(.opacity.combined(with: .scale))
+                    }
+                    
+                    if progress.failedCount > 0 {
+                        HStack {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(.red)
+                            Text("失败: \(progress.failedCount) 个")
+                                .font(.caption)
+                        }
+                        .transition(.opacity.combined(with: .scale))
+                    }
+                    
+                    if !progress.currentMessage.isEmpty {
+                        Text(progress.currentMessage)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .id(progress.currentMessage) // 用于触发动画
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.3), value: progress.completedCount)
+                .animation(.easeInOut(duration: 0.3), value: progress.failedCount)
+            }
+            
+            // 提示信息
+            Text("压缩完成后将自动打开事务历史")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+        .padding(32)
+        .frame(width: 400)
+        .onChange(of: viewModel.compressionProgress) { newProgress in
+            // 当进度对象变化时，更新动画进度
+            let progressValue = newProgress.progress
+            withAnimation(.linear(duration: 0.3)) {
+                animatedProgress = progressValue
+            }
+        }
+        .onAppear {
+            // 初始化动画进度
+            animatedProgress = progress.progress
         }
     }
 }
