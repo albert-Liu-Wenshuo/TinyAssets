@@ -23,15 +23,21 @@ class CompressionViewModel: ObservableObject {
     
     private var compressionEngine: CompressionEngine?
     private var transactionManager: TransactionManager?
+    private let historyManager: CompressionHistoryManager?
     
     // MARK: - 初始化
     
-    init() {
+    init(historyManager: CompressionHistoryManager? = nil) {
+        self.historyManager = historyManager
+        
         Task {
             do {
-                self.transactionManager = try await TransactionManager()
-                // 使用 TransactionManager 初始化 CompressionEngine
-                self.compressionEngine = await CompressionEngine(transactionManager: transactionManager)
+                self.transactionManager = try await TransactionManager(historyManager: historyManager)
+                // 使用 TransactionManager 和 HistoryManager 初始化 CompressionEngine
+                self.compressionEngine = await CompressionEngine(
+                    transactionManager: transactionManager,
+                    historyManager: historyManager
+                )
                 await loadTransactions()
             } catch {
                 print("初始化 TransactionManager 失败: \(error.localizedDescription)")
@@ -42,8 +48,10 @@ class CompressionViewModel: ObservableObject {
     // MARK: - 压缩功能
     
     /// 开始压缩选中的资产
-    /// - Parameter assets: 资产列表
-    func startCompression(assets: [AssetItem]) async throws {
+    /// - Parameters:
+    ///   - assets: 资产列表
+    ///   - projectRoot: 项目根目录（用于记录压缩历史）
+    func startCompression(assets: [AssetItem], projectRoot: URL) async throws {
         guard !isCompressing else {
             print("⚠️ 已有压缩任务在进行中")
             throw CompressionError.compressionFailed("已有压缩任务在进行中")
@@ -60,13 +68,34 @@ class CompressionViewModel: ObservableObject {
             throw CompressionError.compressionFailed("没有选中任何资产")
         }
         
-        print("🚀 开始压缩 \(selectedAssets.count) 个资产")
+        // 过滤已压缩的资产（基于历史记录）
+        var assetsToCompress: [AssetItem] = []
+        if let historyManager = historyManager {
+            for asset in selectedAssets {
+                let alreadyCompressed = await historyManager.isFileCompressed(
+                    at: asset.url,
+                    projectRoot: projectRoot
+                )
+                if !alreadyCompressed {
+                    assetsToCompress.append(asset)
+                }
+            }
+        } else {
+            assetsToCompress = selectedAssets
+        }
+
+        guard !assetsToCompress.isEmpty else {
+            print("⚠️ 所选资产均已压缩，无需重复执行")
+            throw CompressionError.noEligibleAssets
+        }
+
+        print("🚀 开始压缩 \(assetsToCompress.count) 个资产")
         
         isCompressing = true
         
         // 完全重置进度状态
         compressionProgress = CompressionProgress()
-        compressionProgress.totalAssets = selectedAssets.count
+        compressionProgress.totalAssets = assetsToCompress.count
         compressionProgress.completedCount = 0
         compressionProgress.failedCount = 0
         compressionProgress.currentMessage = ""
@@ -86,7 +115,10 @@ class CompressionViewModel: ObservableObject {
         
         do {
             // 执行压缩
-            let results = try await compressionEngine.compressAssets(selectedAssets) { assetID, success, message in
+            let results = try await compressionEngine.compressAssets(
+                assetsToCompress,
+                projectRoot: projectRoot
+            ) { assetID, success, message in
                 await self.updateCompressionProgress(assetID: assetID, success: success, message: message)
             }
             
@@ -173,10 +205,12 @@ class CompressionViewModel: ObservableObject {
     }
     
     /// 完全回滚事务
-    /// - Parameter transaction: 要回滚的事务
-    func rollbackTransaction(_ transaction: TransactionLog) async {
+    /// - Parameters:
+    ///   - transaction: 要回滚的事务
+    ///   - projectRoot: 项目根目录（用于同步压缩历史）
+    func rollbackTransaction(_ transaction: TransactionLog, projectRoot: URL? = nil) async {
         do {
-            try await transactionManager?.rollbackTransaction(transaction)
+            try await transactionManager?.rollbackTransaction(transaction, projectRoot: projectRoot)
             await loadTransactions()
         } catch {
             print("回滚事务失败: \(error.localizedDescription)")
@@ -187,13 +221,14 @@ class CompressionViewModel: ObservableObject {
     /// - Parameters:
     ///   - transaction: 事务
     ///   - operationIDs: 要回滚的操作 ID 列表
-    func rollbackOperations(in transaction: TransactionLog, operationIDs: [UUID]) async {
+    ///   - projectRoot: 项目根目录（用于同步压缩历史）
+    func rollbackOperations(in transaction: TransactionLog, operationIDs: [UUID], projectRoot: URL? = nil) async {
         guard let manager = transactionManager else { return }
         
         for operationID in operationIDs {
             if let operation = transaction.entries.first(where: { $0.id == operationID }) {
                 do {
-                    try await manager.rollbackOperation(operation)
+                    try await manager.rollbackOperation(operation, projectRoot: projectRoot)
                 } catch {
                     print("回滚操作失败: \(error.localizedDescription)")
                 }

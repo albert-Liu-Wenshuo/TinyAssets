@@ -12,6 +12,7 @@ enum CompressionError: Error, LocalizedError {
     case unsupportedFormat
     case compressionFailed(String)
     case toolNotFound
+    case noEligibleAssets
     case invalidOutput
     
     var errorDescription: String? {
@@ -24,6 +25,8 @@ enum CompressionError: Error, LocalizedError {
             return "未找到压缩工具"
         case .invalidOutput:
             return "压缩输出无效"
+        case .noEligibleAssets:
+            return "选中的文件已全部压缩，无需重复执行"
         }
     }
 }
@@ -46,18 +49,22 @@ actor CompressionEngine {
     // MARK: - 依赖
     
     private let transactionManager: TransactionManager?
+    private let historyManager: CompressionHistoryManager?
     
     // MARK: - 状态
     
     private var isCompressing = false
     private var isCancelled = false
+    private var currentProjectRoot: URL?
     
     // MARK: - 初始化
     
-    init(transactionManager: TransactionManager? = nil) {
+    init(transactionManager: TransactionManager? = nil,
+         historyManager: CompressionHistoryManager? = nil) {
         let processorCount = ProcessInfo.processInfo.activeProcessorCount
         self.maxConcurrentTasks = max(1, processorCount - 1)
         self.transactionManager = transactionManager
+        self.historyManager = historyManager
     }
     
     // MARK: - 公开方法
@@ -65,10 +72,12 @@ actor CompressionEngine {
     /// 批量压缩资产
     /// - Parameters:
     ///   - assets: 要压缩的资产列表
+    ///   - projectRoot: 项目根目录（用于记录压缩历史）
     ///   - progressHandler: 进度回调（资产 ID，是否成功，消息）
     /// - Returns: 压缩结果列表
     func compressAssets(
         _ assets: [AssetItem],
+        projectRoot: URL,
         progressHandler: @escaping (UUID, Bool, String) async -> Void
     ) async throws -> [CompressionResult] {
         guard !isCompressing else {
@@ -77,7 +86,11 @@ actor CompressionEngine {
         
         isCompressing = true
         isCancelled = false
-        defer { isCompressing = false }
+        currentProjectRoot = projectRoot
+        defer {
+            isCompressing = false
+            currentProjectRoot = nil
+        }
         
         var results: [CompressionResult] = []
         
@@ -145,6 +158,19 @@ actor CompressionEngine {
             }
             
             let duration = Date().timeIntervalSince(startTime)
+            
+            // 记录到压缩历史
+            if let historyManager = historyManager, let projectRoot = currentProjectRoot {
+                do {
+                    try await historyManager.addCompressedFile(
+                        at: asset.url,
+                        projectRoot: projectRoot,
+                        size: compressedSize
+                    )
+                } catch {
+                    print("⚠️ 记录压缩历史失败: \(error.localizedDescription)")
+                }
+            }
             
             // 报告成功
             let savedBytes = asset.allocatedSize - compressedSize

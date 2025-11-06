@@ -56,21 +56,36 @@ actor AssetScanner {
     /// 最小文件大小（字节），小于此大小的文件将被忽略
     private let minimumFileSize: Int64 = 1024 // 1 KB
     
+    // MARK: - 依赖
+    
+    /// 压缩历史管理器（可选）
+    private let historyManager: CompressionHistoryManager?
+    
     // MARK: - 状态
     
     private var isCancelled = false
+    private var skippedCount = 0
+    
+    // MARK: - 初始化
+    
+    init(historyManager: CompressionHistoryManager? = nil) {
+        self.historyManager = historyManager
+    }
     
     // MARK: - 公开方法
     
     /// 扫描目录，返回 AsyncStream 流式产生资产
-    /// - Parameter rootURL: 根目录 URL
+    /// - Parameters:
+    ///   - rootURL: 根目录 URL
+    ///   - skipCompressed: 是否跳过已压缩的文件（默认 true）
     /// - Returns: 异步流，逐个产生 AssetItem
-    func scanDirectory(_ rootURL: URL) -> AsyncStream<AssetItem> {
+    func scanDirectory(_ rootURL: URL, skipCompressed: Bool = true) -> AsyncStream<AssetItem> {
         return AsyncStream { continuation in
             Task {
                 do {
-                    // 重置取消状态
+                    // 重置取消状态和统计
                     await self.resetCancellation()
+                    await self.resetSkippedCount()
                     
                     // 验证目录
                     guard await self.isValidDirectory(rootURL) else {
@@ -79,7 +94,12 @@ actor AssetScanner {
                     }
                     
                     // 开始递归扫描
-                    await self.recursiveScan(url: rootURL, continuation: continuation)
+                    await self.recursiveScan(
+                        url: rootURL,
+                        projectRoot: rootURL,
+                        skipCompressed: skipCompressed,
+                        continuation: continuation
+                    )
                     
                     // 完成流
                     continuation.finish()
@@ -89,6 +109,11 @@ actor AssetScanner {
                 }
             }
         }
+    }
+    
+    /// 获取上次扫描跳过的文件数量
+    func getSkippedCount() -> Int {
+        return skippedCount
     }
     
     /// 取消当前扫描
@@ -103,6 +128,11 @@ actor AssetScanner {
         isCancelled = false
     }
     
+    /// 重置跳过计数
+    private func resetSkippedCount() {
+        skippedCount = 0
+    }
+    
     /// 验证目录是否有效
     private func isValidDirectory(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
@@ -111,7 +141,12 @@ actor AssetScanner {
     }
     
     /// 递归扫描目录
-    private func recursiveScan(url: URL, continuation: AsyncStream<AssetItem>.Continuation) async {
+    private func recursiveScan(
+        url: URL,
+        projectRoot: URL,
+        skipCompressed: Bool,
+        continuation: AsyncStream<AssetItem>.Continuation
+    ) async {
         // 检查是否已取消
         if isCancelled {
             return
@@ -172,6 +207,18 @@ actor AssetScanner {
                 // 过滤太小的文件
                 guard Int64(allocatedSize) >= minimumFileSize else {
                     continue
+                }
+                
+                // 检查是否已压缩（如果启用去重）
+                if skipCompressed, let historyManager = historyManager {
+                    let isCompressed = await historyManager.isFileCompressed(
+                        at: fileURL,
+                        projectRoot: projectRoot
+                    )
+                    if isCompressed {
+                        skippedCount += 1
+                        continue
+                    }
                 }
                 
                 // 创建 AssetItem

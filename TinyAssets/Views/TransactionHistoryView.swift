@@ -10,12 +10,18 @@ import SwiftUI
 /// 事务历史视图
 struct TransactionHistoryView: View {
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var viewModel = CompressionViewModel()
+    @StateObject private var viewModel: CompressionViewModel
     @State private var selectedTransaction: TransactionLog?
     @State private var selectedOperations: Set<UUID> = []
     @State private var showConfirmRollback = false
     @State private var showConfirmDelete = false
     @State private var showConfirmClearAll = false
+    private let projectRoot: URL?
+
+    init(historyManager: CompressionHistoryManager? = nil, projectRoot: URL? = nil) {
+        _viewModel = StateObject(wrappedValue: CompressionViewModel(historyManager: historyManager))
+        self.projectRoot = projectRoot
+    }
     
     var body: some View {
         VStack(spacing: 0) {
@@ -101,11 +107,12 @@ struct TransactionHistoryView: View {
                 Task {
                     if let transaction = selectedTransaction {
                         if selectedOperations.isEmpty {
-                            await viewModel.rollbackTransaction(transaction)
+                            await viewModel.rollbackTransaction(transaction, projectRoot: projectRoot)
                         } else {
                             await viewModel.rollbackOperations(
                                 in: transaction,
-                                operationIDs: Array(selectedOperations)
+                                operationIDs: Array(selectedOperations),
+                                projectRoot: projectRoot
                             )
                         }
                     }

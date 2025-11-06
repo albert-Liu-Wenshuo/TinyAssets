@@ -39,15 +39,37 @@ class AssetViewModel: ObservableObject {
     // 压缩进度弹窗
     @Published var showCompressionProgress = false
     
+    // 压缩历史统计
+    @Published var skippedAssetsCount: Int = 0
+    
     // MARK: - 服务
     
-    private let scanner = AssetScanner()
+    private let historyManager: CompressionHistoryManager
+    private let scanner: AssetScanner
     private var scanTask: Task<Void, Never>?
-    let compressionViewModel = CompressionViewModel()
+    let compressionViewModel: CompressionViewModel
+
+    var compressionHistoryManager: CompressionHistoryManager {
+        historyManager
+    }
     
     // MARK: - 初始化
     
-    init() {}
+    init() {
+        // 初始化历史管理器
+        do {
+            self.historyManager = try CompressionHistoryManager()
+        } catch {
+            print("⚠️ 初始化压缩历史管理器失败: \(error.localizedDescription)")
+            fatalError("无法初始化压缩历史管理器")
+        }
+        
+        // 初始化扫描器（传递历史管理器）
+        self.scanner = AssetScanner(historyManager: historyManager)
+        
+        // 初始化压缩视图模型（传递历史管理器）
+        self.compressionViewModel = CompressionViewModel(historyManager: historyManager)
+    }
     
     // MARK: - 扫描相关
     
@@ -84,10 +106,11 @@ class AssetViewModel: ObservableObject {
         assets.removeAll()
         statistics.resetAll()
         statistics.scanningInProgress = true
+        skippedAssetsCount = 0
         
         // 启动新的扫描任务
         scanTask = Task { @MainActor in
-            for await asset in await scanner.scanDirectory(directoryURL) {
+            for await asset in await scanner.scanDirectory(directoryURL, skipCompressed: true) {
                 // 添加到资产列表
                 assets.append(asset)
                 
@@ -102,6 +125,9 @@ class AssetViewModel: ObservableObject {
             
             // 扫描完成
             statistics.scanningInProgress = false
+            
+            // 获取跳过的文件数量
+            skippedAssetsCount = await scanner.getSkippedCount()
 
             // 扫描完成后需要完全重新加载界面以显示新数据
             notifyGridNeedsReload()
@@ -109,9 +135,17 @@ class AssetViewModel: ObservableObject {
             // 显示完成消息
             if !assets.isEmpty {
                 let totalSize = AssetItem.formatBytes(assets.totalAllocatedSize)
-                showAlertMessage("扫描完成：发现 \(assets.count) 个图像资产，总大小 \(totalSize)")
+                var message = "扫描完成：发现 \(assets.count) 个图像资产，总大小 \(totalSize)"
+                if skippedAssetsCount > 0 {
+                    message += "\n（已跳过 \(skippedAssetsCount) 个已压缩文件）"
+                }
+                showAlertMessage(message)
             } else {
-                showAlertMessage("未找到任何图像资产")
+                var message = "未找到任何图像资产"
+                if skippedAssetsCount > 0 {
+                    message += "\n（已跳过 \(skippedAssetsCount) 个已压缩文件）"
+                }
+                showAlertMessage(message)
             }
         }
     }
@@ -280,7 +314,16 @@ class AssetViewModel: ObservableObject {
             
             // 3. 开始压缩
             do {
-                try await compressionViewModel.startCompression(assets: assets)
+                guard let projectRoot = selectedDirectoryURL else {
+                    showError(title: "压缩失败", message: "未选择项目目录")
+                    showCompressionProgress = false
+                    return
+                }
+                
+                try await compressionViewModel.startCompression(
+                    assets: assets,
+                    projectRoot: projectRoot
+                )
                 
                 // 4. 更新资产状态和统计
                 updateCompressionStatistics()
@@ -365,6 +408,41 @@ class AssetViewModel: ObservableObject {
 
         // 压缩完成后需要重新加载界面以显示状态更新
         notifyGridNeedsReload()
+    }
+    
+    // MARK: - 压缩历史管理
+    
+    /// 清空当前项目的压缩历史
+    func clearCompressionHistory() {
+        guard let projectRoot = selectedDirectoryURL else {
+            showError(title: "清空失败", message: "未选择项目目录")
+            return
+        }
+        
+        Task {
+            do {
+                try await historyManager.clearProject(at: projectRoot)
+                
+                // 重置跳过计数
+                await MainActor.run {
+                    skippedAssetsCount = 0
+                    showAlertMessage("已清空当前项目的压缩历史")
+                }
+            } catch {
+                await MainActor.run {
+                    showError(title: "清空失败", message: error.localizedDescription)
+                }
+            }
+        }
+    }
+    
+    /// 获取当前项目的压缩历史统计
+    func getCompressionHistoryStats() async -> (recordCount: Int, lastUpdated: Date?)? {
+        guard let projectRoot = selectedDirectoryURL else {
+            return nil
+        }
+        
+        return await historyManager.getProjectStats(for: projectRoot)
     }
 }
 

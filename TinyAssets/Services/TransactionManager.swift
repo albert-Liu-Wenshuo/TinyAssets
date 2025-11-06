@@ -44,9 +44,13 @@ actor TransactionManager {
     private let transactionsDirectory: URL
     private let backupsDirectory: URL
     
+    // 依赖
+    private let historyManager: CompressionHistoryManager?
+    
     // MARK: - 初始化
     
-    init() throws {
+    init(historyManager: CompressionHistoryManager? = nil) throws {
+        self.historyManager = historyManager
         // 获取应用支持目录
         let appSupport = try fileManager.url(
             for: .applicationSupportDirectory,
@@ -162,8 +166,10 @@ actor TransactionManager {
     // MARK: - 回滚操作
     
     /// 回滚单个文件操作
-    /// - Parameter operation: 文件操作记录
-    func rollbackOperation(_ operation: FileOperation) async throws {
+    /// - Parameters:
+    ///   - operation: 文件操作记录
+    ///   - projectRoot: 项目根目录（用于同步压缩历史）
+    func rollbackOperation(_ operation: FileOperation, projectRoot: URL? = nil) async throws {
         guard operation.rollbackStatus == .applied else {
             return
         }
@@ -182,19 +188,29 @@ actor TransactionManager {
             // 恢复备份文件
             try fileManager.copyItem(at: operation.backupPath, to: operation.originalPath)
             
+            // 从压缩历史中移除记录
+            if let historyManager = historyManager, let projectRoot = projectRoot {
+                await historyManager.removeCompressedFiles(
+                    urls: [operation.originalPath],
+                    projectRoot: projectRoot
+                )
+            }
+            
         } catch {
             throw TransactionError.rollbackFailed(error.localizedDescription)
         }
     }
     
     /// 回滚整个事务
-    /// - Parameter transaction: 事务日志
-    func rollbackTransaction(_ transaction: TransactionLog) async throws {
+    /// - Parameters:
+    ///   - transaction: 事务日志
+    ///   - projectRoot: 项目根目录（用于同步压缩历史）
+    func rollbackTransaction(_ transaction: TransactionLog, projectRoot: URL? = nil) async throws {
         var failedOperations: [UUID] = []
         
         for operation in transaction.entries where operation.rollbackStatus == .applied {
             do {
-                try await rollbackOperation(operation)
+                try await rollbackOperation(operation, projectRoot: projectRoot)
             } catch {
                 failedOperations.append(operation.id)
                 print("回滚操作失败: \(operation.originalPath.path) - \(error.localizedDescription)")

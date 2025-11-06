@@ -42,6 +42,10 @@ TinyAssets 采用 **混合架构** 设计，结合 SwiftUI 和 AppKit 的优势�
 │  │ PNGQuantWrapper │ │ MozJPEGWrapper │ │QuickLook │  │
 │  │ - PNG 压缩      │ │ - JPEG 压缩    │ │Manager   │  │
 │  └─────────────────┘ └────────────────┘ └──────────┘  │
+│  ┌─────────────────────────────────────────────────┐  │
+│  │ CompressionHistoryManager                       │  │
+│  │ - 压缩历史去重   - 项目级索引   - 特征验证       │  │
+│  └─────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────┘
                            │
 ┌─────────────────────────────────────────────────────────┐
@@ -50,6 +54,10 @@ TinyAssets 采用 **混合架构** 设计，结合 SwiftUI 和 AppKit 的优势�
 │  │  AssetItem   │ │TransactionLog│ │CompressionResult││
 │  │  StatisticsData│ │              │ │                │ │
 │  └──────────────┘ └──────────────┘ └────────────────┘ │
+│  ┌──────────────────┐ ┌───────────────────────────┐   │
+│  │CompressionHistory│ │CompressedAssetRecord      │   │
+│  │- 项目历史         │ │- 轻量级特征记录            │   │
+│  └──────────────────┘ └───────────────────────────┘   │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -425,18 +433,144 @@ func testGridViewScrolling() {
 - **Allocations**：内存泄漏检测
 - **File Activity**：I/O 瓶颈分析
 
+## 压缩历史管理系统 (v0.2.0)
+
+### 架构设计
+
+压缩历史管理系统采用独立的特征库设计，与事务日志系统职责分离：
+
+**职责划分**：
+- **TransactionLog**: 短期事务管理，用于回滚操作
+- **CompressionHistory**: 长期历史记录，用于去重判断
+
+### 核心组件
+
+#### CompressionHistoryManager (Actor)
+
+```swift
+actor CompressionHistoryManager {
+    private let historiesDirectory: URL
+    private var loadedHistories: [String: CompressionHistory]
+    
+    // 核心方法
+    func isFileCompressed(at:projectRoot:) async -> Bool
+    func addCompressedFile(at:projectRoot:size:) async throws
+    func removeCompressedFiles(urls:projectRoot:) async
+    func clearProject(at:) async throws
+}
+```
+
+**存储位置**：
+```
+~/Library/Application Support/TinyAssets/compression_histories/
+└── [项目路径SHA256].json
+```
+
+**特征匹配策略**：
+1. 相对路径（支持项目移动）
+2. 文件大小验证
+3. 修改时间验证（±1秒容差）
+
+### 数据流
+
+#### 扫描阶段
+```
+AssetScanner.scanDirectory()
+      ↓
+  遍历文件
+      ↓
+CompressionHistoryManager.isFileCompressed()
+      ↓ (false)
+创建 AssetItem 并 yield
+      ↓ (true)
+skippedCount++ 并跳过
+```
+
+#### 压缩阶段
+```
+CompressionEngine.compressAssets()
+      ↓
+  压缩成功
+      ↓
+CompressionHistoryManager.addCompressedFile()
+      ↓
+保存到 compression_history.json
+```
+
+#### 回滚阶段
+```
+TransactionManager.rollbackOperation()
+      ↓
+  恢复备份文件
+      ↓
+CompressionHistoryManager.removeCompressedFiles()
+      ↓
+从历史中移除记录
+```
+
+### 性能影响
+
+| 操作 | 性能影响 | 优化措施 |
+|------|---------|---------|
+| 扫描查询 | +5ms/文件 | 内存缓存 + O(1)查找 |
+| 压缩记录 | +10ms/文件 | 异步写入，不阻塞主流程 |
+| 回滚同步 | +5ms/文件 | 批量删除操作 |
+
+### 边界情况处理
+
+1. **文件被外部修改**
+   - 检测：文件大小或修改时间变化
+   - 处理：自动移除过期记录，重新包含
+
+2. **历史文件损坏**
+   - 检测：JSON 解析失败
+   - 处理：创建新历史，不影响主流程
+
+3. **项目目录移动**
+   - 使用相对路径，历史仍然有效
+
+4. **并发访问**
+   - 使用 Actor 保证线程安全
+
+### 集成示例
+
+```swift
+// 初始化
+let historyManager = try CompressionHistoryManager()
+
+// 扫描时传递
+let scanner = AssetScanner(historyManager: historyManager)
+for await asset in scanner.scanDirectory(projectRoot) {
+    // 自动跳过已压缩
+}
+
+// 压缩时传递
+let engine = CompressionEngine(historyManager: historyManager)
+try await engine.compressAssets(assets, projectRoot: projectRoot)
+
+// 回滚时同步
+let transactionManager = try TransactionManager(historyManager: historyManager)
+try await transactionManager.rollbackTransaction(transaction, projectRoot: projectRoot)
+```
+
 ## 架构演进路线图
 
-### 当前版本 (v0.1.0)
+### v0.1.0 (已完成)
 - ✅ 混合 UI 架构
 - ✅ AsyncStream 扫描
 - ✅ TaskGroup 并发压缩
 - ✅ 事务性回滚
 
-### 下一版本 (v0.2.0)
-- [ ] 增量扫描（仅扫描变更文件）
+### v0.2.0 (当前版本)
+- ✅ 压缩历史去重系统
+- ✅ 项目级历史管理
+- ✅ 智能跳过已压缩文件
+- ✅ 回滚自动同步
+
+### 下一版本 (v0.3.0)
 - [ ] 重复文件检测（基于哈希）
 - [ ] WebP 格式支持
+- [ ] 批量项目管理
 
 ### 未来版本 (v1.0.0)
 - [ ] 分布式压缩（多机器并行）

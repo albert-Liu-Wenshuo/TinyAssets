@@ -1,5 +1,8 @@
 # TinyAssets 功能流程指引
 
+**更新日期**: 2025-11-06  
+**版本**: v0.2.0
+
 ## 完整工作流程
 
 本文档详细说明 TinyAssets 的核心功能流程，包括用户操作、系统响应、数据流向和状态变化。
@@ -111,13 +114,25 @@ func recursiveScan(url: URL, continuation: AsyncStream<AssetItem>.Continuation) 
         // 6. 筛选图像文件
         let ext = fileURL.pathExtension.lowercased()
         if ["png", "jpg", "jpeg", "heic"].contains(ext) {
-            // 7. 创建 AssetItem
+            // 7. 检查是否已压缩（v0.2.0+）
+            if let historyManager = historyManager, skipCompressed {
+                let isCompressed = await historyManager.isFileCompressed(
+                    at: fileURL,
+                    projectRoot: projectRoot
+                )
+                if isCompressed {
+                    skippedCount += 1
+                    continue  // ⚡ 跳过已压缩文件
+                }
+            }
+            
+            // 8. 创建 AssetItem
             let asset = AssetItem(url: fileURL, ...)
             
-            // 8. 流式产生结果（⚡ UI 立即更新）
+            // 9. 流式产生结果（⚡ UI 立即更新）
             continuation.yield(asset)
             
-            // 9. 让出 CPU
+            // 10. 让出 CPU
             await Task.yield()
         }
     }
@@ -991,6 +1006,211 @@ struct TinyAssetsApp: App {
 │ 回滚/确认   │
 └─────────────┘
 ```
+
+---
+
+## 6. 压缩历史去重流程 (v0.2.0+)
+
+### 用户操作流程
+
+```
+用户扫描项目（首次）
+    ↓
+所有文件被包含
+    ↓
+用户压缩部分文件
+    ↓
+系统记录压缩历史
+    ↓
+用户再次扫描（同一项目）
+    ↓
+已压缩文件自动跳过
+    ↓
+显示"已跳过 X 个已压缩文件"
+```
+
+### 详细技术流程
+
+#### 阶段 1：压缩成功后记录历史
+
+```swift
+// CompressionEngine.swift
+func compressSingleAsset(_ asset: AssetItem) async -> CompressionResult {
+    // 1. 执行压缩
+    let compressedSize = try await compressPNG(asset)
+    
+    // 2. 记录到压缩历史
+    if let historyManager = historyManager, let projectRoot = currentProjectRoot {
+        try await historyManager.addCompressedFile(
+            at: asset.url,
+            projectRoot: projectRoot,
+            size: compressedSize
+        )
+    }
+    
+    return .success(...)
+}
+```
+
+**数据持久化**：
+```
+~/Library/Application Support/TinyAssets/compression_histories/
+└── [SHA256(projectPath)].json
+    {
+      "projectPath": "/path/to/project",
+      "records": {
+        "Assets/icon.png": {
+          "relativePath": "Assets/icon.png",
+          "fileSize": 12345,
+          "modificationDate": "2025-11-06T10:00:00Z",
+          "compressedDate": "2025-11-06T10:00:00Z"
+        }
+      },
+      "lastUpdated": "2025-11-06T10:00:00Z"
+    }
+```
+
+---
+
+#### 阶段 2：扫描时查询历史
+
+```swift
+// AssetScanner.swift
+for case let fileURL as URL in enumerator {
+    // 1. 查询压缩历史
+    if let historyManager = historyManager {
+        let isCompressed = await historyManager.isFileCompressed(
+            at: fileURL,
+            projectRoot: projectRoot
+        )
+        
+        // 2. 如果已压缩且未被修改，跳过
+        if isCompressed {
+            skippedCount += 1
+            continue
+        }
+    }
+    
+    // 3. 未压缩或已修改，包含在结果中
+    yield AssetItem(url: fileURL, ...)
+}
+```
+
+**特征验证逻辑**：
+```swift
+// CompressedAssetRecord.swift
+func matches(fileURL: URL, projectRoot: URL) -> Bool {
+    // 1. 验证相对路径
+    guard currentRelativePath == relativePath else { return false }
+    
+    // 2. 验证文件大小
+    guard currentSize == fileSize else { return false }
+    
+    // 3. 验证修改时间（±1秒容差）
+    guard abs(currentModDate - modificationDate) <= 1.0 else { return false }
+    
+    return true
+}
+```
+
+---
+
+#### 阶段 3：回滚时同步移除历史
+
+```swift
+// TransactionManager.swift
+func rollbackOperation(_ operation: FileOperation, projectRoot: URL?) async throws {
+    // 1. 恢复备份文件
+    try fileManager.copyItem(at: operation.backupPath, to: operation.originalPath)
+    
+    // 2. 从压缩历史中移除
+    if let historyManager = historyManager, let projectRoot = projectRoot {
+        await historyManager.removeCompressedFiles(
+            urls: [operation.originalPath],
+            projectRoot: projectRoot
+        )
+    }
+}
+```
+
+**结果**: 被回滚的文件下次扫描时会重新包含
+
+---
+
+#### 阶段 4：手动清空项目历史
+
+```swift
+// AssetViewModel.swift
+func clearCompressionHistory() {
+    guard let projectRoot = selectedDirectoryURL else { return }
+    
+    Task {
+        try await historyManager.clearProject(at: projectRoot)
+        skippedAssetsCount = 0
+        showAlertMessage("已清空当前项目的压缩历史")
+    }
+}
+```
+
+**UI 交互**：
+```
+用户点击"清空压缩历史"
+    ↓
+显示确认对话框
+"确定要清空当前项目的压缩历史吗？
+清空后，下次扫描时将不会跳过任何已压缩的文件。"
+    ↓
+用户确认
+    ↓
+删除该项目的历史文件
+    ↓
+显示"已清空当前项目的压缩历史"
+    ↓
+跳过计数重置为 0
+```
+
+---
+
+### 数据流向
+
+```
+压缩成功
+    ↓
+CompressionHistoryManager.addCompressedFile()
+    ↓
+保存到 ~/Library/.../compression_histories/[hash].json
+    ↓
+下次扫描
+    ↓
+AssetScanner 查询历史
+    ↓
+CompressionHistoryManager.isFileCompressed()
+    ↓
+验证特征（路径、大小、时间）
+    ↓
+匹配 → 跳过
+不匹配 → 包含
+```
+
+---
+
+### 边界情况处理
+
+1. **文件被外部修改**
+   - 检测：文件大小或修改时间改变
+   - 处理：自动移除过期记录，重新包含该文件
+
+2. **项目目录移动**
+   - 使用相对路径，历史记录仍然有效
+   - 示例：`/ProjectA/Assets/icon.png` → `Assets/icon.png`
+
+3. **历史文件损坏**
+   - JSON 解析失败时创建新历史
+   - 不影响扫描功能，所有文件会被包含
+
+4. **并发访问**
+   - 使用 Actor 保证线程安全
+   - 多个扫描/压缩任务可以安全并发
 
 ---
 

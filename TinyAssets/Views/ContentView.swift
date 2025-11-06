@@ -11,17 +11,25 @@ struct ContentView: View {
     @StateObject private var viewModel = AssetViewModel()
     @State private var showTransactionHistory = false
     @State private var shouldShowTransactionHistoryAfterCompression = false
+    @State private var showClearHistoryConfirmation = false
     
     var body: some View {
         VStack(spacing: 0) {
             // 工具栏
-            ToolbarView(viewModel: viewModel, showTransactionHistory: $showTransactionHistory)
+            ToolbarView(
+                viewModel: viewModel,
+                showTransactionHistory: $showTransactionHistory,
+                showClearHistoryConfirmation: $showClearHistoryConfirmation
+            )
                 .padding()
             
             Divider()
             
             // 统计面板
-            StatisticsPanel(statistics: viewModel.statistics)
+            StatisticsPanel(
+                statistics: viewModel.statistics,
+                skippedCount: viewModel.skippedAssetsCount
+            )
                 .padding()
             
             Divider()
@@ -48,8 +56,19 @@ struct ContentView: View {
                 dismissButton: .default(Text("确定"))
             )
         }
+        .alert("清空压缩历史", isPresented: $showClearHistoryConfirmation) {
+            Button("取消", role: .cancel) { }
+            Button("清空", role: .destructive) {
+                viewModel.clearCompressionHistory()
+            }
+        } message: {
+            Text("确定要清空当前项目的压缩历史吗？\n\n清空后，下次扫描时将不会跳过任何已压缩的文件。")
+        }
         .sheet(isPresented: $showTransactionHistory) {
-            TransactionHistoryView()
+            TransactionHistoryView(
+                historyManager: viewModel.compressionHistoryManager,
+                projectRoot: viewModel.selectedDirectoryURL
+            )
         }
         .sheet(isPresented: $viewModel.showInstallGuide) {
             ToolInstallationGuideView(tools: viewModel.missingTools)
@@ -84,6 +103,7 @@ struct ContentView: View {
 struct ToolbarView: View {
     @ObservedObject var viewModel: AssetViewModel
     @Binding var showTransactionHistory: Bool
+    @Binding var showClearHistoryConfirmation: Bool
     
     var body: some View {
         HStack(spacing: 12) {
@@ -108,6 +128,16 @@ struct ToolbarView: View {
             }
             
             Spacer()
+            
+            // 清空压缩历史按钮
+            Button(action: {
+                showClearHistoryConfirmation = true
+            }) {
+                Label("清空压缩历史", systemImage: "trash")
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.selectedDirectoryURL == nil || viewModel.skippedAssetsCount == 0)
+            .help("清空当前项目的压缩历史记录")
             
             // 事务历史按钮
             Button(action: {
@@ -154,6 +184,7 @@ struct ToolbarView: View {
 
 struct StatisticsPanel: View {
     let statistics: StatisticsData
+    let skippedCount: Int
     
     var body: some View {
         HStack(spacing: 30) {
@@ -199,6 +230,19 @@ struct StatisticsPanel: View {
                 Text("(\(statistics.formattedCompressionRatio))")
                     .font(.caption)
                     .foregroundColor(.green)
+            }
+            
+            // 已跳过（如果有）
+            if skippedCount > 0 {
+                Divider()
+                    .frame(height: 30)
+                
+                StatisticItem(
+                    title: "已跳过",
+                    value: "\(skippedCount)",
+                    icon: "forward.fill",
+                    valueColor: .orange
+                )
             }
             
             Spacer()
