@@ -230,5 +230,5 @@ find TinyAssets/plans/ -name "*2025-11-05*"
 
 **文档版本**: v1.0  
 **最后更新**: 2025-11-05  
-**维护者**: AI Assistant
+**维护者**: Albert
 
